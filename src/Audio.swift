@@ -2,7 +2,8 @@ import AVFoundation
 
 // Plays a PC's sound on this Mac. The PC streams whatever its speakers play on port 24803:
 // one line "pcm <rate> 2", then 16-bit stereo samples. A short buffer smooths out the network.
-// This Mac can send "mute 1" so the PC's own speakers stay quiet while it listens.
+// This Mac can send "mute 1" so the PC's own speakers stay quiet while it listens, and "udp <port>" to get the
+// samples as small UDP packets instead: a lost one is just skipped, where TCP would hold everything up to resend it.
 
 final class AudioPlayer {
     static let port: UInt16 = 24803
@@ -12,6 +13,7 @@ final class AudioPlayer {
     var mutesPC = false { didSet { if mutesPC != oldValue { sendMute() } } }
     private var generation = 0                // bumps on every start/stop, so an old reader thread quits
     private var socket: Int32 = -1
+    private var udpSocket: Int32 = -1         // the UDP reader quits once this no longer matches its own
     private var engine: AVAudioEngine?
     private var engineRate = 0
     private var watchingOutput = false
@@ -25,7 +27,7 @@ final class AudioPlayer {
     private var priming = true                // after running dry, wait for a little sound before playing again
     private var fade: Float = 1               // eases back in after running dry, so it never clicks
     // How much sound to keep in hand, set by the network: running dry adds 10 ms, ten smooth seconds take 5 ms off.
-    private var targetMs = 15
+    private var targetMs = 10
     private var smoothFrames = 0
 
     /// Plays the sound of the PC at `host`, or stops with nil. Main thread.
@@ -95,6 +97,8 @@ final class AudioPlayer {
         priming = true
         lock.unlock()
         DispatchQueue.main.sync { if generation == mine { startEngine(rate: newRate) } }
+        startUDP(tcp: fd)
+        defer { lock.lock(); udpSocket = -1; lock.unlock() }
 
         // While nothing plays, the PC sends nothing, so a quiet minute is fine: only a broken link ends this.
         var noTimeout = timeval(tv_sec: 0, tv_usec: 0)
@@ -114,6 +118,50 @@ final class AudioPlayer {
             }
             push(samples)
         }
+    }
+
+    /// Opens a UDP port and tells the PC to send the samples there. An older PC keeps using TCP, which still works.
+    private func startUDP(tcp: Int32) {
+        let fd = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { return }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = INADDR_ANY
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let ok = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) == 0 && getsockname(fd, $0, &len) == 0 }
+        }
+        guard ok else { Darwin.close(fd); return }
+        var timeout = timeval(tv_sec: 0, tv_usec: 200_000)   // wakes up now and then to see if it should stop
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+        lock.lock()
+        udpSocket = fd
+        let line = Array("udp \(UInt16(bigEndian: addr.sin_port))\n".utf8)
+        _ = write(tcp, line, line.count)
+        lock.unlock()
+        Thread.detachNewThread { [weak self] in self?.receiveUDP(fd) }
+    }
+
+    private func receiveUDP(_ fd: Int32) {
+        var buf = [UInt8](repeating: 0, count: 2048)
+        var last: UInt32?
+        while true {
+            lock.lock(); let mine = udpSocket == fd; lock.unlock()
+            guard mine else { break }
+            let n = recv(fd, &buf, buf.count, 0)
+            guard n >= 6 else { continue }
+            let count = UInt32(buf[0]) | UInt32(buf[1]) << 8 | UInt32(buf[2]) << 16 | UInt32(buf[3]) << 24
+            if let last, Int32(bitPattern: count &- last) <= 0 { continue }   // late or repeated: already past it
+            last = count
+            var samples = [Float](repeating: 0, count: (n - 4) / 2)
+            for i in 0..<samples.count {
+                samples[i] = Float(Int16(bitPattern: UInt16(buf[4 + i * 2]) | UInt16(buf[5 + i * 2]) << 8)) / 32768
+            }
+            push(samples)
+        }
+        Darwin.close(fd)
     }
 
     private func startEngine(rate: Int) {
@@ -206,7 +254,7 @@ final class AudioPlayer {
         } else {
             smoothFrames += frames
             if smoothFrames > rate * 10 {          // ten smooth seconds: try a little less delay
-                targetMs = max(targetMs - 5, 10)
+                targetMs = max(targetMs - 5, 5)
                 smoothFrames = 0
             }
         }

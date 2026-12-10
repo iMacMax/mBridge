@@ -8,7 +8,8 @@ using System.Threading;
 
 // Sends what this PC's speakers play to a Mac it is connected to, so the sound comes out there.
 // Uses Windows' own loopback recording (WASAPI). On port 24803: one line "pcm <rate> 2", then 16-bit stereo samples.
-// The Mac can send "mute 1" to silence this PC's speakers while it listens ("mute 0" undoes it).
+// The Mac can send "mute 1" to silence this PC's speakers while it listens ("mute 0" undoes it), and
+// "udp <port>": from then on the samples go there as small UDP packets, which never wait on a lost one.
 
 class AudioServer
 {
@@ -45,9 +46,14 @@ class AudioServer
         }
     }
 
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+
     void Stream(TcpClient c)
     {
         IAudioClient client = null;
+        SoundOut sound = null;
+        timeBeginPeriod(1);   // waits of 1-2 ms really are 1-2 ms, not Windows' usual 15
         IAudioEndpointVolume volume = null;
         bool wasMuted = false, muting = false;
         object muteLock = new object();
@@ -56,6 +62,9 @@ class AudioServer
             c.NoDelay = true;
             c.SendTimeout = 2000;
             NetworkStream net = c.GetStream();
+            sound = new SoundOut(net);
+            SoundOut so = sound;
+            IPAddress mac = ((IPEndPoint)c.Client.RemoteEndPoint).Address;
 
             IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
             IMMDevice device;
@@ -78,6 +87,8 @@ class AudioServer
                     string line;
                     while ((line = reader.ReadLine()) != null)
                     {
+                        int port;
+                        if (line.StartsWith("udp ") && int.TryParse(line.Substring(4), out port)) { so.UseUdp(new IPEndPoint(mac, port)); continue; }
                         if (line != "mute 1" && line != "mute 0") continue;
                         bool want = line == "mute 1";
                         lock (muteLock)
@@ -102,7 +113,18 @@ class AudioServer
             int rate = Marshal.ReadInt32(format, 4);
             int bits = Marshal.ReadInt16(format, 14);
             bool isFloat = tag == 3 || (tag == 0xFFFE && Marshal.ReadInt16(format, 24) == 3);   // IEEE float, plain or extensible
-            client.Initialize(0, 0x00020000, 300000, 0, format, IntPtr.Zero);   // shared, loopback, 30 ms buffer
+            // Woken by Windows the moment sound is ready (Windows 10 and later); older ones are checked every millisecond.
+            AutoResetEvent ready = new AutoResetEvent(false);
+            bool evented = true;
+            try { client.Initialize(0, 0x00020000 | 0x00040000, 300000, 0, format, IntPtr.Zero); }   // shared, loopback + event, 30 ms buffer
+            catch
+            {
+                evented = false;
+                device.Activate(ref clientId, 23, IntPtr.Zero, out o);   // a fresh one: a failed start can't be retried
+                client = (IAudioClient)o;
+                client.Initialize(0, 0x00020000, 300000, 0, format, IntPtr.Zero);
+            }
+            if (evented) client.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle());
             Marshal.FreeCoTaskMem(format);
 
             Guid captureId = typeof(IAudioCaptureClient).GUID;
@@ -123,7 +145,7 @@ class AudioServer
             long filled = 0;                           // silence sent since then, in frames
             while (current == c)
             {
-                Thread.Sleep(2);   // check often: sound goes out the moment Windows has it
+                if (evented) ready.WaitOne(3); else Thread.Sleep(1);   // the timeout keeps silence flowing while nothing plays
                 uint packet;
                 capture.GetNextPacketSize(out packet);
                 while (packet > 0)
@@ -156,7 +178,7 @@ class AudioServer
                         }
                     }
                     capture.ReleaseBuffer(frames);
-                    net.Write(output, 0, n * 4);
+                    sound.Write(output, n * 4);
                     quiet.Reset(); quiet.Start();
                     filled = 0;
                     capture.GetNextPacketSize(out packet);
@@ -166,7 +188,7 @@ class AudioServer
                 {
                     int bytes = (int)Math.Min(owed, rate) * 4;
                     if (zeros.Length < bytes) zeros = new byte[bytes];
-                    net.Write(zeros, 0, bytes);
+                    sound.Write(zeros, bytes);
                     filled += bytes / 4;
                 }
             }
@@ -175,6 +197,8 @@ class AudioServer
         finally
         {
             if (client != null) { try { client.Stop(); } catch { } }
+            if (sound != null) sound.Close();
+            timeEndPeriod(1);
             lock (muteLock)   // the PC's own speakers come back as they were
             {
                 if (muting && volume != null) { try { Guid none = Guid.Empty; volume.SetMute(wasMuted, ref none); } catch { } }
@@ -184,6 +208,41 @@ class AudioServer
             if (current == c) current = null;
         }
     }
+}
+
+/// Sends sound over UDP once the Mac says where, otherwise down the TCP link.
+/// Each packet: a 4-byte count (so the Mac can drop late ones), then up to 5 ms of samples.
+class SoundOut
+{
+    const int Chunk = 960;   // 240 stereo frames, 5 ms at 48 kHz
+    readonly NetworkStream net;
+    readonly UdpClient udp = new UdpClient();
+    readonly byte[] packet = new byte[4 + Chunk];
+    volatile IPEndPoint target;
+    uint count;
+
+    public SoundOut(NetworkStream net) { this.net = net; }
+
+    public void UseUdp(IPEndPoint to) { target = to; }
+
+    public void Write(byte[] data, int length)
+    {
+        IPEndPoint to = target;
+        if (to == null) { net.Write(data, 0, length); return; }
+        for (int at = 0; at < length; at += Chunk)
+        {
+            int n = Math.Min(Chunk, length - at);
+            count++;
+            packet[0] = (byte)count;
+            packet[1] = (byte)(count >> 8);
+            packet[2] = (byte)(count >> 16);
+            packet[3] = (byte)(count >> 24);
+            Buffer.BlockCopy(data, at, packet, 4, n);
+            udp.Send(packet, 4 + n, to);
+        }
+    }
+
+    public void Close() { try { udp.Close(); } catch { } }
 }
 
 // The few pieces of the Windows sound system that loopback recording needs. Methods are listed in their
