@@ -312,7 +312,7 @@ final class Bridge {
         // swallowing mouse events does not stop macOS from moving the cursor, only this does.
         setCursorHidden(true)
         let main = CGDisplayBounds(CGMainDisplayID())
-        ignoreMovesUntil = Date().addingTimeInterval(0.02)
+        ignoreMovesUntil = Date.distantPast   // our own cursor move is tagged and skipped, so nothing to wait for
         placeCursor(at: CGPoint(x: main.midX, y: main.midY))
         CGAssociateMouseAndMouseCursorPosition(0)
         onChange?()
@@ -454,7 +454,7 @@ final class Bridge {
     private func watchEdge(_ type: CGEventType, _ event: CGEvent) -> Bool {
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            guard NSEvent.pressedMouseButtons == 0, Date().timeIntervalSince(lastSwitch) > 0.01 else { return false }
+            guard NSEvent.pressedMouseButtons == 0 else { return false }
             let delta = mouseDelta(event)
             let at = event.location
             if let entry = arrangement.entry(from: at, delta: delta, mac: macBounds(), pc: pcSize) {
