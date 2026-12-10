@@ -351,7 +351,7 @@ class Controller
     /// Raw mouse movement while the keyboard and mouse are still here: watch for pushing against the edge.
     public void OnRawInput(IntPtr lParam)
     {
-        if (Remote || !Connected || (DateTime.Now - lastSwitch).TotalMilliseconds < 60) return;
+        if (Remote || !Connected || (DateTime.Now - lastSwitch).TotalMilliseconds < 10) return;
         if ((Native.GetAsyncKeyState(0x01) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x02) & 0x8000) != 0) return;   // dragging
 
         uint header = (uint)Marshal.SizeOf(typeof(RawHeader));

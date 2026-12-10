@@ -454,7 +454,7 @@ final class Bridge {
     private func watchEdge(_ type: CGEventType, _ event: CGEvent) -> Bool {
         switch type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            guard NSEvent.pressedMouseButtons == 0, Date().timeIntervalSince(lastSwitch) > 0.06 else { return false }
+            guard NSEvent.pressedMouseButtons == 0, Date().timeIntervalSince(lastSwitch) > 0.01 else { return false }
             let delta = mouseDelta(event)
             let at = event.location
             if let entry = arrangement.entry(from: at, delta: delta, mac: macBounds(), pc: pcSize) {
