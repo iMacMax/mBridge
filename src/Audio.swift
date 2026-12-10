@@ -26,8 +26,9 @@ final class AudioPlayer {
     private var rate = 48000
     private var priming = true                // after running dry, wait for a little sound before playing again
     private var fade: Float = 1               // eases back in after running dry, so it never clicks
-    // How much sound to keep in hand, set by the network: running dry adds 10 ms, ten smooth seconds take 5 ms off.
-    private var targetMs = 10
+    // How much sound to keep in hand, set by the network: running dry adds 10 ms, a smooth minute takes 2 ms off.
+    // Never under 15 ms: Windows hands over sound in 10 ms pieces, so less always runs dry between them.
+    private var targetMs = 15
     private var smoothFrames = 0
 
     /// Plays the sound of the PC at `host`, or stops with nil. Main thread.
@@ -253,8 +254,8 @@ final class AudioPlayer {
             smoothFrames = 0
         } else {
             smoothFrames += frames
-            if smoothFrames > rate * 10 {          // ten smooth seconds: try a little less delay
-                targetMs = max(targetMs - 5, 5)
+            if smoothFrames > rate * 60 {          // a smooth minute: try a little less delay
+                targetMs = max(targetMs - 2, 15)
                 smoothFrames = 0
             }
         }
