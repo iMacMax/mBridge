@@ -67,7 +67,13 @@ final class Bridge {
         set { defaults.set(newValue, forKey: "playsOnPCToo"); audio.mutesPC = !newValue }
     }
 
-    /// Backup copies of every sound packet, and following the PC's clock by speed instead of skipping.
+    /// Every sound packet also carries the one before, so a single lost packet costs nothing.
+    var sendSoundTwice: Bool {
+        get { defaults.object(forKey: "sendSoundTwice") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "sendSoundTwice"); audio.sendTwice = newValue }
+    }
+
+    /// Following the PC's clock by tiny speed changes instead of skipping.
     var smoothClockDrift: Bool {
         get { defaults.object(forKey: "smoothClockDrift") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "smoothClockDrift"); audio.smoothDrift = newValue }
@@ -120,6 +126,7 @@ final class Bridge {
         receiver.setCursorHidden = { [weak self] in self?.setCursorHidden($0) }
         audio.mutesPC = !playsOnPCToo
         audio.smoothDrift = smoothClockDrift
+        audio.sendTwice = sendSoundTwice
     }
 
     func start() {

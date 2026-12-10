@@ -5,8 +5,8 @@ import Synchronization
 // one line "pcm <rate> 2", then 16-bit stereo samples. A short buffer smooths out the network.
 // This Mac then sends "udp <port> 24" to get the sound as small 24-bit UDP packets instead (a lost one is
 // just skipped, where TCP would hold everything up to resend it), "mute 1" to keep the PC's own speakers quiet,
-// and "smooth 1" for Smooth Clock Drift: every packet also carries the piece before it, so a single lost packet
-// costs nothing, and the sound is played a hair faster or slower to follow the PC's clock instead of skipping.
+// and "smooth 1" for Send Sound Twice: every packet also carries the piece before it, so a single lost packet
+// costs nothing. Smooth Clock Drift (this Mac only) plays a hair faster or slower to follow the PC's clock.
 
 /// Samples waiting to be played. One thread puts them in, the audio thread takes them out, with no lock
 /// between them, so the speakers never wait on the network.
@@ -38,10 +38,12 @@ final class AudioPlayer {
     private(set) var host: String?
     /// Keep the PC's own speakers quiet while the sound plays here.
     var mutesPC = false { didSet { if mutesPC != oldValue { sendSettings() } } }
-    /// Backup copies of each packet, and following the PC's clock by speed instead of skipping.
+    /// Every packet also carries the one before, so a single lost packet costs nothing.
+    var sendTwice = true { didSet { if sendTwice != oldValue { sendSettings() } } }
+    /// Follow the PC's clock by playing a hair faster or slower, instead of skipping ahead.
     var smoothDrift: Bool {
         get { smooth.load(ordering: .relaxed) }
-        set { smooth.store(newValue, ordering: .relaxed); sendSettings() }
+        set { smooth.store(newValue, ordering: .relaxed) }
     }
     private let smooth = Atomic<Bool>(true)
 
@@ -106,7 +108,7 @@ final class AudioPlayer {
 
     /// Tells the PC whether to keep its own speakers quiet and whether to send backup copies.
     private func sendSettings() {
-        let line = Array("mute \(mutesPC ? 1 : 0)\nsmooth \(smoothDrift ? 1 : 0)\n".utf8)
+        let line = Array("mute \(mutesPC ? 1 : 0)\nsmooth \(sendTwice ? 1 : 0)\n".utf8)
         lock.lock()
         if socket >= 0 { _ = write(socket, line, line.count) }
         lock.unlock()

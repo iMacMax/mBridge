@@ -53,7 +53,7 @@ Copy text on one computer and paste it on the other, whichever one you are using
 
 A Mac connected to a PC (either way round) plays the PC's sound. Turn it off with **Play PC Sound on This Mac** in the Mac's menu. Turn off **Also Play Sound on the PC** to mute the PC's speakers while the Mac plays its sound; they come back as they were when it stops. Some sound drivers send silence while muted: if the Mac goes quiet with that off, leave it on and turn the PC's speakers down instead.
 
-Sound comes over as 24-bit UDP packets marked as voice traffic, so Wi-Fi sends them first. **Smooth Clock Drift** (on by default) adds a backup copy of the previous piece to every packet, so one lost packet costs nothing, and follows the PC's clock by playing a hair faster or slower instead of skipping. Run the PC installer as administrator for the voice marking on the PC's side.
+Sound comes over as 24-bit UDP packets marked as voice traffic, so Wi-Fi sends them first. **Send Sound Twice** (on by default) adds a backup copy of the previous piece to every packet, so one lost packet costs nothing; it adds no delay. **Smooth Clock Drift** (on by default) follows the PC's clock by playing a hair faster or slower instead of skipping; after a Wi-Fi hiccup it can stay a few milliseconds behind for a few seconds while it catches up. Run the PC installer as administrator for the voice marking on the PC's side.
 
 ## Notes
 
