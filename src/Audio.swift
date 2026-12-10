@@ -2,11 +2,14 @@ import AVFoundation
 
 // Plays a PC's sound on this Mac. The PC streams whatever its speakers play on port 24803:
 // one line "pcm <rate> 2", then 16-bit stereo samples. A short buffer smooths out the network.
+// This Mac can send "mute 1" so the PC's own speakers stay quiet while it listens.
 
 final class AudioPlayer {
     static let port: UInt16 = 24803
 
     private(set) var host: String?
+    /// Keep the PC's own speakers quiet while the sound plays here.
+    var mutesPC = false { didSet { if mutesPC != oldValue { sendMute() } } }
     private var generation = 0                // bumps on every start/stop, so an old reader thread quits
     private var socket: Int32 = -1
     private var engine: AVAudioEngine?
@@ -46,12 +49,21 @@ final class AudioPlayer {
         while current(mine) {
             if let fd = openSocket(host: host, port: AudioPlayer.port) {
                 lock.lock(); socket = fd; lock.unlock()
+                DispatchQueue.main.sync { sendMute() }
                 if current(mine) { receive(fd, generation: mine) }
                 lock.lock(); socket = -1; lock.unlock()
                 Darwin.close(fd)
             }
             if current(mine) { Thread.sleep(forTimeInterval: 2) }
         }
+    }
+
+    /// Main thread: tells the PC whether to keep its own speakers quiet.
+    private func sendMute() {
+        let line = Array((mutesPC ? "mute 1\n" : "mute 0\n").utf8)
+        lock.lock()
+        if socket >= 0 { _ = write(socket, line, line.count) }
+        lock.unlock()
     }
 
     private func receive(_ fd: Int32, generation mine: Int) {
@@ -106,6 +118,11 @@ final class AudioPlayer {
             return noErr
         }
         let newEngine = AVAudioEngine()
+        // ask the speakers for small chunks (128 frames, about 3 ms) instead of the usual ~11 ms
+        if let unit = newEngine.outputNode.audioUnit {
+            var frames: UInt32 = 128
+            AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames, UInt32(MemoryLayout<UInt32>.size))
+        }
         newEngine.attach(node)
         newEngine.connect(node, to: newEngine.mainMixerNode, format: format)
         do { try newEngine.start(); engine = newEngine } catch { NSLog("mBridge audio: \(error)") }
@@ -119,8 +136,8 @@ final class AudioPlayer {
             ring[(readAt + stored) % capacity] = s
             if stored < capacity { stored += 1 } else { readAt = (readAt + 1) % capacity }
         }
-        // the two clocks drift a little: if the delay grows past a quarter second, skip ahead to stay in sync
-        let most = rate / 2, keep = rate / 10   // in samples (two per frame): 250 ms and 50 ms
+        // the two clocks drift a little: if the delay grows past 60 ms, skip ahead to stay close to live
+        let most = rate * 2 * 60 / 1000, keep = rate * 2 * 25 / 1000   // in samples (two per frame): 60 ms and 25 ms
         if stored > most {
             let skip = (stored - keep) & ~1   // whole frames, so left and right never swap
             readAt = (readAt + skip) % capacity
@@ -134,7 +151,7 @@ final class AudioPlayer {
               let right = list[1].mData?.assumingMemoryBound(to: Float.self) else { return }
         lock.lock()
         defer { lock.unlock() }
-        if priming && stored < rate / 25 { fillSilence(left, right, from: 0, frames); return }   // wait for ~20 ms
+        if priming && stored < rate * 2 * 15 / 1000 { fillSilence(left, right, from: 0, frames); return }   // wait for ~15 ms
         priming = false
         let capacity = ring.count
         var i = 0

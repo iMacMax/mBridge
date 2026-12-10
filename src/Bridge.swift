@@ -60,6 +60,12 @@ final class Bridge {
         get { defaults.object(forKey: "playsPCSound") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "playsPCSound"); updateAudio() }
     }
+
+    /// While its sound plays here, the PC plays it too. Off mutes the PC's speakers (back as they were afterwards).
+    var playsOnPCToo: Bool {
+        get { defaults.object(forKey: "playsOnPCToo") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "playsOnPCToo"); audio.mutesPC = !newValue }
+    }
     private var link: Link?                 // the computer we are controlling
     private var incoming: Link?             // the computer controlling us
     private var connecting = false
@@ -106,6 +112,7 @@ final class Bridge {
             defaults.set(key, forKey: "pairKey")
         }
         receiver.setCursorHidden = { [weak self] in self?.setCursorHidden($0) }
+        audio.mutesPC = !playsOnPCToo
     }
 
     func start() {

@@ -185,6 +185,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let sound = item("Play PC Sound on This Mac", #selector(toggleSound))
         sound.state = bridge.playsPCSound ? .on : .off
         menu.addItem(sound)
+        let both = item("Also Play Sound on the PC", #selector(toggleSoundOnPC))
+        both.state = bridge.playsOnPCToo ? .on : .off
+        both.indentationLevel = 1
+        if bridge.playsPCSound { menu.addItem(both) }
 
         menu.addItem(.separator())
         menu.addItem(item("Forget Paired Computer", #selector(forgetPaired)))
@@ -237,6 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func toggle() { bridge.toggleFromMenu() }
     @objc func toggleSound() { bridge.playsPCSound.toggle() }
+    @objc func toggleSoundOnPC() { bridge.playsOnPCToo.toggle() }
 
     @objc func openSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {

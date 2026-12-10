@@ -49,7 +49,7 @@ Copy text on one computer and paste it on the other, whichever one you are using
 
 ## Sound
 
-A Mac connected to a PC (either way round) plays the PC's sound. Turn it off with **Play PC Sound on This Mac** in the Mac's menu. The PC still plays it too, and Windows' volume also sets how loud it is on the Mac, so mute the PC's speakers themselves rather than Windows.
+A Mac connected to a PC (either way round) plays the PC's sound. Turn it off with **Play PC Sound on This Mac** in the Mac's menu. Turn off **Also Play Sound on the PC** to mute the PC's speakers while the Mac plays its sound; they come back as they were when it stops. Some sound drivers send silence while muted: if the Mac goes quiet with that off, leave it on and turn the PC's speakers down instead.
 
 ## Notes
 

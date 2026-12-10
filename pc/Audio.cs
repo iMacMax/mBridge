@@ -7,6 +7,7 @@ using System.Threading;
 
 // Sends what this PC's speakers play to a Mac it is connected to, so the sound comes out there.
 // Uses Windows' own loopback recording (WASAPI). On port 24803: one line "pcm <rate> 2", then 16-bit stereo samples.
+// The Mac can send "mute 1" to silence this PC's speakers while it listens ("mute 0" undoes it).
 
 class AudioServer
 {
@@ -46,6 +47,9 @@ class AudioServer
     void Stream(TcpClient c)
     {
         IAudioClient client = null;
+        IAudioEndpointVolume volume = null;
+        bool wasMuted = false, muting = false;
+        object muteLock = new object();
         try
         {
             c.NoDelay = true;
@@ -60,6 +64,36 @@ class AudioServer
             device.Activate(ref clientId, 23, IntPtr.Zero, out o);   // CLSCTX_ALL
             client = (IAudioClient)o;
 
+            Guid volumeId = typeof(IAudioEndpointVolume).GUID;
+            object vo;
+            device.Activate(ref volumeId, 23, IntPtr.Zero, out vo);
+            volume = (IAudioEndpointVolume)vo;
+            IAudioEndpointVolume v = volume;
+            Thread commands = new Thread(delegate()
+            {
+                try
+                {
+                    System.IO.StreamReader reader = new System.IO.StreamReader(net, Encoding.ASCII);
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (line != "mute 1" && line != "mute 0") continue;
+                        bool want = line == "mute 1";
+                        lock (muteLock)
+                        {
+                            if (want == muting) continue;
+                            Guid none = Guid.Empty;
+                            if (want) { v.GetMute(out wasMuted); v.SetMute(true, ref none); }
+                            else v.SetMute(wasMuted, ref none);
+                            muting = want;
+                        }
+                    }
+                }
+                catch { }
+            });
+            commands.IsBackground = true;
+            commands.Start();
+
             IntPtr format;
             client.GetMixFormat(out format);
             int tag = Marshal.ReadInt16(format, 0) & 0xFFFF;
@@ -67,7 +101,7 @@ class AudioServer
             int rate = Marshal.ReadInt32(format, 4);
             int bits = Marshal.ReadInt16(format, 14);
             bool isFloat = tag == 3 || (tag == 0xFFFE && Marshal.ReadInt16(format, 24) == 3);   // IEEE float, plain or extensible
-            client.Initialize(0, 0x00020000, 2000000, 0, format, IntPtr.Zero);   // shared, loopback, 200 ms buffer
+            client.Initialize(0, 0x00020000, 300000, 0, format, IntPtr.Zero);   // shared, loopback, 30 ms buffer
             Marshal.FreeCoTaskMem(format);
 
             Guid captureId = typeof(IAudioCaptureClient).GUID;
@@ -84,7 +118,7 @@ class AudioServer
             byte[] raw = new byte[0], output = new byte[0];
             while (current == c)
             {
-                Thread.Sleep(5);
+                Thread.Sleep(2);   // check often: sound goes out the moment Windows has it
                 uint packet;
                 capture.GetNextPacketSize(out packet);
                 while (packet > 0)
@@ -126,6 +160,11 @@ class AudioServer
         finally
         {
             if (client != null) { try { client.Stop(); } catch { } }
+            lock (muteLock)   // the PC's own speakers come back as they were
+            {
+                if (muting && volume != null) { try { Guid none = Guid.Empty; volume.SetMute(wasMuted, ref none); } catch { } }
+                muting = false;
+            }
             try { c.Close(); } catch { }
             if (current == c) current = null;
         }
@@ -174,4 +213,22 @@ interface IAudioCaptureClient
     void GetBuffer(out IntPtr data, out uint frames, out uint flags, out ulong position, out ulong clock);
     void ReleaseBuffer(uint frames);
     void GetNextPacketSize(out uint frames);
+}
+
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume
+{
+    void RegisterControlChangeNotify(IntPtr notify);
+    void UnregisterControlChangeNotify(IntPtr notify);
+    void GetChannelCount(out uint count);
+    void SetMasterVolumeLevel(float level, ref Guid context);
+    void SetMasterVolumeLevelScalar(float level, ref Guid context);
+    void GetMasterVolumeLevel(out float level);
+    void GetMasterVolumeLevelScalar(out float level);
+    void SetChannelVolumeLevel(uint channel, float level, ref Guid context);
+    void SetChannelVolumeLevelScalar(uint channel, float level, ref Guid context);
+    void GetChannelVolumeLevel(uint channel, out float level);
+    void GetChannelVolumeLevelScalar(uint channel, out float level);
+    void SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid context);
+    void GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
 }
