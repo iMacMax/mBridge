@@ -603,8 +603,8 @@ class App : ApplicationContext
             {
                 if (line == ".") continue;
                 if (line.StartsWith("c ")) SetClipboard(line.Substring(2));
-                else if (line == "hide") CursorHider.Hide();
-                else if (line == "show") CursorHider.Show();
+                else if (line == "hide") CursorHider.Later(true);
+                else if (line == "show") CursorHider.Later(false);
                 else { try { input.Apply(line); } catch { } }
             }
         }

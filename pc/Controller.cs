@@ -351,7 +351,7 @@ class Controller
     /// Raw mouse movement while the keyboard and mouse are still here: watch for pushing against the edge.
     public void OnRawInput(IntPtr lParam)
     {
-        if (Remote || !Connected || (DateTime.Now - lastSwitch).TotalMilliseconds < 250) return;
+        if (Remote || !Connected || (DateTime.Now - lastSwitch).TotalMilliseconds < 60) return;
         if ((Native.GetAsyncKeyState(0x01) & 0x8000) != 0 || (Native.GetAsyncKeyState(0x02) & 0x8000) != 0) return;   // dragging
 
         uint header = (uint)Marshal.SizeOf(typeof(RawHeader));
@@ -399,7 +399,7 @@ class Controller
         parked = new Point((int)(me.Width / 2), (int)(me.Height / 2));
         Remote = true;
         lastSwitch = DateTime.Now;
-        ignoreUntil = DateTime.Now.AddMilliseconds(100);
+        ignoreUntil = DateTime.Now.AddMilliseconds(30);
         // place the cursor over there before showing it, so it never flashes where it was last time
         Send("p " + ((int)entry.X).ToString(CultureInfo.InvariantCulture) + " " + ((int)entry.Y).ToString(CultureInfo.InvariantCulture));
         Send("show");
@@ -416,7 +416,7 @@ class Controller
         Send("r");
         Send("hide");
         Native.SetCursorPos(back.X, back.Y);
-        CursorHider.Show();
+        CursorHider.Later(false);   // off the mouse hook, so the cursor never waits
         app.OnControllerChanged();
     }
 

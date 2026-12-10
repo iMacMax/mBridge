@@ -53,10 +53,32 @@ static class CursorHider
 
     public static bool IsHidden { get { lock (gate) { return hidden; } } }
 
+    static readonly System.Threading.AutoResetEvent wake = new System.Threading.AutoResetEvent(false);
+    static System.Threading.Thread worker;
+    static volatile bool wantHidden;
+
+    /// Hides or shows on a helper thread: swapping every cursor takes a moment, and the mouse must not wait for it.
+    /// Only the latest wish counts, so a quick Hide() afterwards is never undone by a late Show.
+    public static void Later(bool hide)
+    {
+        lock (gate)
+        {
+            wantHidden = hide;
+            if (worker == null)
+            {
+                worker = new System.Threading.Thread(delegate() { while (true) { wake.WaitOne(); if (wantHidden) Hide(); else Show(); } });
+                worker.IsBackground = true;
+                worker.Start();
+            }
+        }
+        wake.Set();
+    }
+
     public static void Hide()
     {
         lock (gate)
         {
+            wantHidden = true;
             if (hidden) return;
             hidden = true;
             POINT here;
@@ -71,6 +93,7 @@ static class CursorHider
     {
         lock (gate)
         {
+            wantHidden = false;
             hidden = false;
             Native.SystemParametersInfo(0x57, 0, IntPtr.Zero, 0);   // SPI_SETCURSORS: reload the user's cursors
         }
