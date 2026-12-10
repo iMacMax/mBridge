@@ -9,7 +9,9 @@ using System.Threading;
 // Sends what this PC's speakers play to a Mac it is connected to, so the sound comes out there.
 // Uses Windows' own loopback recording (WASAPI). On port 24803: one line "pcm <rate> 2", then 16-bit stereo samples.
 // The Mac can send "mute 1" to silence this PC's speakers while it listens ("mute 0" undoes it), and
-// "udp <port>": from then on the samples go there as small UDP packets, which never wait on a lost one.
+// "udp <port> 24": from then on the samples go there as small 24-bit UDP packets, which never wait on a lost one
+// (an older Mac sends "udp <port>" and gets 16-bit ones). "smooth 1" adds a backup copy of the piece before
+// to every packet, so a single lost packet costs nothing.
 
 class AudioServer
 {
@@ -48,12 +50,17 @@ class AudioServer
 
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+    [DllImport("avrt.dll", CharSet = CharSet.Unicode)] static extern IntPtr AvSetMmThreadCharacteristics(string task, ref uint index);
+    [DllImport("avrt.dll")] static extern bool AvRevertMmThreadCharacteristics(IntPtr handle);
 
     void Stream(TcpClient c)
     {
         IAudioClient client = null;
         SoundOut sound = null;
         timeBeginPeriod(1);   // waits of 1-2 ms really are 1-2 ms, not Windows' usual 15
+        uint taskIndex = 0;
+        IntPtr proAudio = IntPtr.Zero;
+        try { proAudio = AvSetMmThreadCharacteristics("Pro Audio", ref taskIndex); } catch { }   // first in line for the processor, like music apps
         IAudioEndpointVolume volume = null;
         bool wasMuted = false, muting = false;
         object muteLock = new object();
@@ -87,8 +94,10 @@ class AudioServer
                     string line;
                     while ((line = reader.ReadLine()) != null)
                     {
+                        string[] f = line.Split(' ');
                         int port;
-                        if (line.StartsWith("udp ") && int.TryParse(line.Substring(4), out port)) { so.UseUdp(new IPEndPoint(mac, port)); continue; }
+                        if (f[0] == "udp" && f.Length >= 2 && int.TryParse(f[1], out port)) { so.UseUdp(new IPEndPoint(mac, port), f.Length >= 3 && f[2] == "24"); continue; }
+                        if (line == "smooth 1" || line == "smooth 0") { so.Backup = line == "smooth 1"; continue; }
                         if (line != "mute 1" && line != "mute 0") continue;
                         bool want = line == "mute 1";
                         lock (muteLock)
@@ -155,8 +164,8 @@ class AudioServer
                     ulong position, clock;
                     capture.GetBuffer(out data, out frames, out flags, out position, out clock);
                     int n = (int)frames;
-                    if (output.Length < n * 4) output = new byte[n * 4];
-                    if ((flags & 2) != 0 || channels < 1) Array.Clear(output, 0, n * 4);   // AUDCLNT_BUFFERFLAGS_SILENT
+                    if (output.Length < n * 6) output = new byte[n * 6];
+                    if ((flags & 2) != 0 || channels < 1) Array.Clear(output, 0, n * 6);   // AUDCLNT_BUFFERFLAGS_SILENT
                     else
                     {
                         if (raw.Length < n * frameBytes) raw = new byte[n * frameBytes];
@@ -166,19 +175,21 @@ class AudioServer
                             for (int ch = 0; ch < 2; ch++)
                             {
                                 int at = i * frameBytes + Math.Min(ch, channels - 1) * sampleBytes;   // mono plays on both sides
-                                int s;
-                                if (isFloat && sampleBytes == 4) s = (int)(Math.Max(-1f, Math.Min(1f, BitConverter.ToSingle(raw, at))) * 32767);
-                                else if (sampleBytes == 2) s = BitConverter.ToInt16(raw, at);
-                                else if (sampleBytes == 3) s = (short)(raw[at + 1] | (raw[at + 2] << 8));
-                                else if (sampleBytes == 4) s = BitConverter.ToInt32(raw, at) >> 16;
+                                int s;   // 24-bit
+                                if (isFloat && sampleBytes == 4) s = (int)(Math.Max(-1f, Math.Min(1f, BitConverter.ToSingle(raw, at))) * 8388607);
+                                else if (sampleBytes == 2) s = BitConverter.ToInt16(raw, at) << 8;
+                                else if (sampleBytes == 3) s = raw[at] | (raw[at + 1] << 8) | ((sbyte)raw[at + 2] << 16);
+                                else if (sampleBytes == 4) s = BitConverter.ToInt32(raw, at) >> 8;
                                 else s = 0;
-                                output[i * 4 + ch * 2] = (byte)s;
-                                output[i * 4 + ch * 2 + 1] = (byte)(s >> 8);
+                                int pos = i * 6 + ch * 3;
+                                output[pos] = (byte)s;
+                                output[pos + 1] = (byte)(s >> 8);
+                                output[pos + 2] = (byte)(s >> 16);
                             }
                         }
                     }
                     capture.ReleaseBuffer(frames);
-                    sound.Write(output, n * 4);
+                    sound.Write(output, n);
                     quiet.Reset(); quiet.Start();
                     filled = 0;
                     capture.GetNextPacketSize(out packet);
@@ -186,10 +197,10 @@ class AudioServer
                 long owed = quiet.ElapsedTicks * rate / Stopwatch.Frequency - rate / 100 - filled;   // keeps 10 ms behind
                 if (owed > 0)
                 {
-                    int bytes = (int)Math.Min(owed, rate) * 4;
-                    if (zeros.Length < bytes) zeros = new byte[bytes];
-                    sound.Write(zeros, bytes);
-                    filled += bytes / 4;
+                    int count = (int)Math.Min(owed, rate);
+                    if (zeros.Length < count * 6) zeros = new byte[count * 6];
+                    sound.Write(zeros, count);
+                    filled += count;
                 }
             }
         }
@@ -199,6 +210,7 @@ class AudioServer
             if (client != null) { try { client.Stop(); } catch { } }
             if (sound != null) sound.Close();
             timeEndPeriod(1);
+            if (proAudio != IntPtr.Zero) { try { AvRevertMmThreadCharacteristics(proAudio); } catch { } }
             lock (muteLock)   // the PC's own speakers come back as they were
             {
                 if (muting && volume != null) { try { Guid none = Guid.Empty; volume.SetMute(wasMuted, ref none); } catch { } }
@@ -210,36 +222,71 @@ class AudioServer
     }
 }
 
-/// Sends sound over UDP once the Mac says where, otherwise down the TCP link.
-/// Each packet: a 4-byte count (so the Mac can drop late ones), then up to 5 ms of samples.
+/// Sends sound over UDP once the Mac says where, otherwise down the TCP link (16-bit there).
+/// A 24-bit packet: a 4-byte count (so the Mac can drop late ones), the 2-byte length of its piece, the piece
+/// (2.5 ms), then with Backup on the piece before it again. Both still fit in one Wi-Fi frame.
 class SoundOut
 {
-    const int Chunk = 960;   // 240 stereo frames, 5 ms at 48 kHz
+    const int ChunkFrames = 120;   // 2.5 ms at 48 kHz
     readonly NetworkStream net;
     readonly UdpClient udp = new UdpClient();
-    readonly byte[] packet = new byte[4 + Chunk];
+    readonly byte[] packet = new byte[6 + 2 * ChunkFrames * 6];
+    readonly byte[] previous = new byte[ChunkFrames * 6];
+    int previousLength;
+    byte[] narrow = new byte[0];
     volatile IPEndPoint target;
+    volatile bool full;            // 24-bit packets (newer Macs) instead of plain 16-bit ones
+    public volatile bool Backup;   // carry the piece before too, so a single lost packet costs nothing
     uint count;
 
     public SoundOut(NetworkStream net) { this.net = net; }
 
-    public void UseUdp(IPEndPoint to) { target = to; }
+    public void UseUdp(IPEndPoint to, bool full24) { full = full24; target = to; }
 
-    public void Write(byte[] data, int length)
+    /// `data` is 24-bit stereo: 6 bytes a frame.
+    public void Write(byte[] data, int frames)
     {
         IPEndPoint to = target;
-        if (to == null) { net.Write(data, 0, length); return; }
-        for (int at = 0; at < length; at += Chunk)
+        if (to != null && full) { WriteFull(data, frames, to); return; }
+
+        // 16-bit, for the TCP link and older Macs: the top two bytes of each sample
+        int length = frames * 4;
+        if (narrow.Length < length) narrow = new byte[length];
+        for (int i = 0; i < frames * 2; i++) { narrow[i * 2] = data[i * 3 + 1]; narrow[i * 2 + 1] = data[i * 3 + 2]; }
+        if (to == null) { net.Write(narrow, 0, length); return; }
+        for (int at = 0; at < length; at += 960)
         {
-            int n = Math.Min(Chunk, length - at);
-            count++;
-            packet[0] = (byte)count;
-            packet[1] = (byte)(count >> 8);
-            packet[2] = (byte)(count >> 16);
-            packet[3] = (byte)(count >> 24);
-            Buffer.BlockCopy(data, at, packet, 4, n);
+            int n = Math.Min(960, length - at);
+            PutCount();
+            Buffer.BlockCopy(narrow, at, packet, 4, n);
             udp.Send(packet, 4 + n, to);
         }
+    }
+
+    void WriteFull(byte[] data, int frames, IPEndPoint to)
+    {
+        for (int at = 0; at < frames; at += ChunkFrames)
+        {
+            int n = Math.Min(ChunkFrames, frames - at) * 6;
+            PutCount();
+            packet[4] = (byte)n;
+            packet[5] = (byte)(n >> 8);
+            Buffer.BlockCopy(data, at * 6, packet, 6, n);
+            int size = 6 + n;
+            if (Backup && previousLength > 0) { Buffer.BlockCopy(previous, 0, packet, size, previousLength); size += previousLength; }
+            Buffer.BlockCopy(data, at * 6, previous, 0, n);
+            previousLength = n;
+            udp.Send(packet, size, to);
+        }
+    }
+
+    void PutCount()
+    {
+        count++;
+        packet[0] = (byte)count;
+        packet[1] = (byte)(count >> 8);
+        packet[2] = (byte)(count >> 16);
+        packet[3] = (byte)(count >> 24);
     }
 
     public void Close() { try { udp.Close(); } catch { } }

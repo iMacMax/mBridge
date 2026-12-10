@@ -188,7 +188,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let both = item("Also Play Sound on the PC", #selector(toggleSoundOnPC))
         both.state = bridge.playsOnPCToo ? .on : .off
         both.indentationLevel = 1
-        if bridge.playsPCSound { menu.addItem(both) }
+        let drift = item("Smooth Clock Drift", #selector(toggleSmoothDrift))
+        drift.state = bridge.smoothClockDrift ? .on : .off
+        drift.indentationLevel = 1
+        if bridge.playsPCSound { menu.addItem(both); menu.addItem(drift) }
 
         menu.addItem(.separator())
         menu.addItem(item("Forget Paired Computer", #selector(forgetPaired)))
@@ -242,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggle() { bridge.toggleFromMenu() }
     @objc func toggleSound() { bridge.playsPCSound.toggle() }
     @objc func toggleSoundOnPC() { bridge.playsOnPCToo.toggle() }
+    @objc func toggleSmoothDrift() { bridge.smoothClockDrift.toggle() }
 
     @objc func openSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {

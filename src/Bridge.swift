@@ -66,6 +66,12 @@ final class Bridge {
         get { defaults.object(forKey: "playsOnPCToo") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "playsOnPCToo"); audio.mutesPC = !newValue }
     }
+
+    /// Backup copies of every sound packet, and following the PC's clock by speed instead of skipping.
+    var smoothClockDrift: Bool {
+        get { defaults.object(forKey: "smoothClockDrift") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "smoothClockDrift"); audio.smoothDrift = newValue }
+    }
     private var link: Link?                 // the computer we are controlling
     private var incoming: Link?             // the computer controlling us
     private var connecting = false
@@ -113,6 +119,7 @@ final class Bridge {
         }
         receiver.setCursorHidden = { [weak self] in self?.setCursorHidden($0) }
         audio.mutesPC = !playsOnPCToo
+        audio.smoothDrift = smoothClockDrift
     }
 
     func start() {

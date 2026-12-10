@@ -1,31 +1,68 @@
 import AVFoundation
+import Synchronization
 
 // Plays a PC's sound on this Mac. The PC streams whatever its speakers play on port 24803:
 // one line "pcm <rate> 2", then 16-bit stereo samples. A short buffer smooths out the network.
-// This Mac can send "mute 1" so the PC's own speakers stay quiet while it listens, and "udp <port>" to get the
-// samples as small UDP packets instead: a lost one is just skipped, where TCP would hold everything up to resend it.
+// This Mac then sends "udp <port> 24" to get the sound as small 24-bit UDP packets instead (a lost one is
+// just skipped, where TCP would hold everything up to resend it), "mute 1" to keep the PC's own speakers quiet,
+// and "smooth 1" for Smooth Clock Drift: every packet also carries the piece before it, so a single lost packet
+// costs nothing, and the sound is played a hair faster or slower to follow the PC's clock instead of skipping.
+
+/// Samples waiting to be played. One thread puts them in, the audio thread takes them out, with no lock
+/// between them, so the speakers never wait on the network.
+final class SoundRing {
+    static let capacity = 1 << 18   // frames: over five seconds at 48 kHz
+    let samples = UnsafeMutablePointer<Float>.allocate(capacity: SoundRing.capacity * 2)   // left and right
+    let written = Atomic<Int>(0)    // frames put in so far
+    let taken = Atomic<Int>(0)      // frames taken out so far
+
+    init() { samples.initialize(repeating: 0, count: SoundRing.capacity * 2) }
+
+    /// Network thread. `stereo` is left, right, left, right…
+    func put(_ stereo: UnsafeBufferPointer<Float>) {
+        let frames = stereo.count / 2
+        let w = written.load(ordering: .relaxed)
+        guard w - taken.load(ordering: .acquiring) + frames <= SoundRing.capacity else { return }   // full: drop
+        for i in 0..<frames {
+            let at = ((w + i) & (SoundRing.capacity - 1)) * 2
+            samples[at] = stereo[i * 2]
+            samples[at + 1] = stereo[i * 2 + 1]
+        }
+        written.store(w + frames, ordering: .releasing)
+    }
+}
 
 final class AudioPlayer {
     static let port: UInt16 = 24803
 
     private(set) var host: String?
     /// Keep the PC's own speakers quiet while the sound plays here.
-    var mutesPC = false { didSet { if mutesPC != oldValue { sendMute() } } }
+    var mutesPC = false { didSet { if mutesPC != oldValue { sendSettings() } } }
+    /// Backup copies of each packet, and following the PC's clock by speed instead of skipping.
+    var smoothDrift: Bool {
+        get { smooth.load(ordering: .relaxed) }
+        set { smooth.store(newValue, ordering: .relaxed); sendSettings() }
+    }
+    private let smooth = Atomic<Bool>(true)
+
     private var generation = 0                // bumps on every start/stop, so an old reader thread quits
     private var socket: Int32 = -1
     private var udpSocket: Int32 = -1         // the UDP reader quits once this no longer matches its own
+    private let udpArrived = Atomic<Bool>(false)   // once UDP sound comes in, the TCP link carries none
+    private let lock = NSLock()               // for the two sockets only, never on the audio thread
     private var engine: AVAudioEngine?
     private var engineRate = 0
     private var watchingOutput = false
 
-    // samples waiting to be played, left and right interleaved
-    private let lock = NSLock()
-    private var ring = [Float](repeating: 0, count: 2)
-    private var readAt = 0
-    private var stored = 0
+    private let ring = SoundRing()
     private var rate = 48000
+
+    // the audio thread's own state
+    private var readFrame = 0                 // where it is in the ring
+    private var fraction = 0.0                // and how far between that frame and the next
     private var priming = true                // after running dry, wait for a little sound before playing again
     private var fade: Float = 1               // eases back in after running dry, so it never clicks
+    private var level = 0.0                   // how much sound is in hand, averaged, in frames
     // How much sound to keep in hand, set by the network: running dry adds 10 ms, a smooth minute takes 2 ms off.
     // Never under 15 ms: Windows hands over sound in 10 ms pieces, so less always runs dry between them.
     private var targetMs = 15
@@ -58,7 +95,7 @@ final class AudioPlayer {
         while current(mine) {
             if let fd = openSocket(host: host, port: AudioPlayer.port) {
                 lock.lock(); socket = fd; lock.unlock()
-                DispatchQueue.main.sync { sendMute() }
+                sendSettings()
                 if current(mine) { receive(fd, generation: mine) }
                 lock.lock(); socket = -1; lock.unlock()
                 Darwin.close(fd)
@@ -67,9 +104,9 @@ final class AudioPlayer {
         }
     }
 
-    /// Main thread: tells the PC whether to keep its own speakers quiet.
-    private func sendMute() {
-        let line = Array((mutesPC ? "mute 1\n" : "mute 0\n").utf8)
+    /// Tells the PC whether to keep its own speakers quiet and whether to send backup copies.
+    private func sendSettings() {
+        let line = Array("mute \(mutesPC ? 1 : 0)\nsmooth \(smoothDrift ? 1 : 0)\n".utf8)
         lock.lock()
         if socket >= 0 { _ = write(socket, line, line.count) }
         lock.unlock()
@@ -90,38 +127,35 @@ final class AudioPlayer {
         let f = String(decoding: line, as: UTF8.self).split(separator: " ")
         guard f.count >= 2, f[0] == "pcm", let newRate = Int(f[1]), newRate > 0 else { return }
 
-        lock.lock()
-        rate = newRate
-        ring = [Float](repeating: 0, count: newRate * 2)   // one second
-        readAt = 0
-        stored = 0
-        priming = true
-        lock.unlock()
         DispatchQueue.main.sync { if generation == mine { startEngine(rate: newRate) } }
+        udpArrived.store(false, ordering: .relaxed)
         startUDP(tcp: fd)
         defer { lock.lock(); udpSocket = -1; lock.unlock() }
 
-        // While nothing plays, the PC sends nothing, so a quiet minute is fine: only a broken link ends this.
+        // 16-bit sound down the TCP link, until UDP takes over (or for good, from an older PC).
+        // While nothing plays it may stay quiet a long time: only a broken link ends this.
         var noTimeout = timeval(tv_sec: 0, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &noTimeout, socklen_t(MemoryLayout<timeval>.size))
         var buf = [UInt8](repeating: 0, count: 8192)
-        var leftover: UInt8?
+        var pending = [UInt8]()
+        var stereo = [Float]()
         while true {
             let n = read(fd, &buf, buf.count)
             if n < 0 && errno == EINTR { continue }
             if n <= 0 { return }
-            var bytes = Array(buf[0..<n])
-            if let first = leftover { bytes.insert(first, at: 0); leftover = nil }
-            if bytes.count % 2 == 1 { leftover = bytes.removeLast() }
-            var samples = [Float](repeating: 0, count: bytes.count / 2)
-            for i in 0..<samples.count {
-                samples[i] = Float(Int16(bitPattern: UInt16(bytes[i * 2]) | UInt16(bytes[i * 2 + 1]) << 8)) / 32768
+            if udpArrived.load(ordering: .relaxed) { continue }
+            pending.append(contentsOf: buf[0..<n])
+            let usable = pending.count / 4 * 4   // whole frames only
+            stereo.removeAll(keepingCapacity: true)
+            for i in stride(from: 0, to: usable, by: 2) {
+                stereo.append(Float(Int16(bitPattern: UInt16(pending[i]) | UInt16(pending[i + 1]) << 8)) / 32768)
             }
-            push(samples)
+            pending.removeFirst(usable)
+            stereo.withUnsafeBufferPointer { ring.put($0) }
         }
     }
 
-    /// Opens a UDP port and tells the PC to send the samples there. An older PC keeps using TCP, which still works.
+    /// Opens a UDP port and tells the PC to send 24-bit sound there. An older PC keeps using TCP, which still works.
     private func startUDP(tcp: Int32) {
         let fd = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return }
@@ -136,17 +170,23 @@ final class AudioPlayer {
         guard ok else { Darwin.close(fd); return }
         var timeout = timeval(tv_sec: 0, tv_usec: 200_000)   // wakes up now and then to see if it should stop
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var big: Int32 = 1 << 20
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &big, socklen_t(MemoryLayout<Int32>.size))
 
         lock.lock()
         udpSocket = fd
-        let line = Array("udp \(UInt16(bigEndian: addr.sin_port))\n".utf8)
+        let line = Array("udp \(UInt16(bigEndian: addr.sin_port)) 24\n".utf8)
         _ = write(tcp, line, line.count)
         lock.unlock()
-        Thread.detachNewThread { [weak self] in self?.receiveUDP(fd) }
+        let thread = Thread { [weak self] in self?.receiveUDP(fd) }
+        thread.qualityOfService = .userInteractive
+        thread.start()
     }
 
+    /// A packet: 4-byte count, 2-byte length of its piece, the piece (24-bit stereo), then maybe the piece before.
     private func receiveUDP(_ fd: Int32) {
         var buf = [UInt8](repeating: 0, count: 2048)
+        var stereo = [Float]()
         var last: UInt32?
         while true {
             lock.lock(); let mine = udpSocket == fd; lock.unlock()
@@ -154,19 +194,39 @@ final class AudioPlayer {
             let n = recv(fd, &buf, buf.count, 0)
             guard n >= 6 else { continue }
             let count = UInt32(buf[0]) | UInt32(buf[1]) << 8 | UInt32(buf[2]) << 16 | UInt32(buf[3]) << 24
-            if let last, Int32(bitPattern: count &- last) <= 0 { continue }   // late or repeated: already past it
+            let main = Int(buf[4]) | Int(buf[5]) << 8
+            guard 6 + main <= n else { continue }
+            let gap = last.map { Int(Int32(bitPattern: count &- $0)) } ?? 1
+            if gap <= 0 { continue }   // late or repeated: already past it
             last = count
-            var samples = [Float](repeating: 0, count: (n - 4) / 2)
-            for i in 0..<samples.count {
-                samples[i] = Float(Int16(bitPattern: UInt16(buf[4 + i * 2]) | UInt16(buf[5 + i * 2]) << 8)) / 32768
-            }
-            push(samples)
+            udpArrived.store(true, ordering: .relaxed)
+
+            stereo.removeAll(keepingCapacity: true)
+            if gap >= 2 && n > 6 + main { decode24(buf, from: 6 + main, to: n, into: &stereo) }   // the lost one, from its backup
+            decode24(buf, from: 6, to: 6 + main, into: &stereo)
+            stereo.withUnsafeBufferPointer { ring.put($0) }
         }
         Darwin.close(fd)
     }
 
+    private func decode24(_ buf: [UInt8], from start: Int, to end: Int, into stereo: inout [Float]) {
+        let usable = (end - start) / 6 * 6
+        for i in stride(from: start, to: start + usable, by: 3) {
+            let v = Int32(bitPattern: UInt32(buf[i]) << 8 | UInt32(buf[i + 1]) << 16 | UInt32(buf[i + 2]) << 24) >> 8
+            stereo.append(Float(v) / 8_388_608)
+        }
+    }
+
     private func startEngine(rate: Int) {
         engine?.stop()
+        engine = nil
+        // nothing plays now, so the audio thread's state can be reset safely
+        self.rate = rate
+        readFrame = ring.written.load(ordering: .acquiring)
+        ring.taken.store(readFrame, ordering: .releasing)
+        fraction = 0
+        priming = true
+
         guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 2) else { return }
         let node = AVAudioSourceNode(format: format) { [weak self] _, _, frames, list -> OSStatus in
             self?.pull(into: UnsafeMutableAudioBufferListPointer(list), frames: Int(frames))
@@ -210,43 +270,54 @@ final class AudioPlayer {
         }
     }
 
-    private func push(_ samples: [Float]) {
-        lock.lock()
-        defer { lock.unlock() }
-        let capacity = ring.count
-        for s in samples {
-            ring[(readAt + stored) % capacity] = s
-            if stored < capacity { stored += 1 } else { readAt = (readAt + 1) % capacity }
-        }
-        // the two clocks drift a little: if the delay grows well past the target, skip ahead to stay close to live
-        let most = rate * 2 * (targetMs * 2 + 20) / 1000, keep = rate * 2 * targetMs / 1000   // in samples (two per frame)
-        if stored > most {
-            let skip = (stored - keep) & ~1   // whole frames, so left and right never swap
-            readAt = (readAt + skip) % capacity
-            stored -= skip
-        }
-    }
-
     /// Audio thread: hands the next samples to the speakers, or silence if none have arrived.
     private func pull(into list: UnsafeMutableAudioBufferListPointer, frames: Int) {
         guard list.count >= 2, let left = list[0].mData?.assumingMemoryBound(to: Float.self),
               let right = list[1].mData?.assumingMemoryBound(to: Float.self) else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        if priming && stored < rate * 2 * targetMs / 1000 { fillSilence(left, right, from: 0, frames); return }
-        if priming { fade = 0 }
-        priming = false
-        let capacity = ring.count
+        let written = ring.written.load(ordering: .acquiring)
+        let target = rate * targetMs / 1000
+        var inHand = written - readFrame
+
+        if priming {
+            if inHand < target { fillSilence(left, right, from: 0, frames); return }
+            priming = false
+            fade = 0
+            level = Double(inHand)
+        }
+
+        // Clocks drift and Wi-Fi bunches packets up. Smooth: play a hair faster or slower (at most half a percent,
+        // too little to hear) to stay at the target. Otherwise, or if far behind, jump ahead.
+        let smooth = smoothDrift
+        let most = smooth ? target * 4 + rate * 40 / 1000 : target * 2 + rate * 20 / 1000
+        if inHand > most {
+            readFrame = written - target
+            fraction = 0
+            inHand = target
+        }
+        var speed = 1.0
+        if smooth {
+            level += (Double(inHand) - level) * 0.01   // averaged over about a quarter second
+            speed = 1 + min(max((level - Double(target)) / Double(max(target, 1)) * 0.003, -0.005), 0.005)
+        }
+
+        let mask = SoundRing.capacity - 1
+        let samples = ring.samples
         let step = Float(1) / Float(max(rate / 200, 1))   // 5 ms from silent to full
         var i = 0
-        while i < frames && stored >= 2 {
+        while i < frames && readFrame + 1 < written {
+            let a = (readFrame & mask) * 2, b = ((readFrame + 1) & mask) * 2
+            let t = Float(fraction)
             fade = min(fade + step, 1)
-            left[i] = ring[readAt] * fade
-            right[i] = ring[(readAt + 1) % capacity] * fade
-            readAt = (readAt + 2) % capacity
-            stored -= 2
+            left[i] = (samples[a] + (samples[b] - samples[a]) * t) * fade
+            right[i] = (samples[a + 1] + (samples[b + 1] - samples[a + 1]) * t) * fade
+            fraction += speed
+            let whole = Int(fraction)
+            readFrame += whole
+            fraction -= Double(whole)
             i += 1
         }
+        ring.taken.store(readFrame, ordering: .releasing)
+
         if i < frames {
             priming = true
             fillSilence(left, right, from: i, frames)

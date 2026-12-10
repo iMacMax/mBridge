@@ -26,8 +26,15 @@ private func configure(_ fd: Int32) {
     var on: Int32 = 1
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    markAsVoice(fd)
     var sendTimeout = timeval(tv_sec: 0, tv_usec: 500_000)   // a stuck computer must never freeze the mouse
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
+}
+
+/// Marks packets as "voice" (DSCP 46), so Wi-Fi sends the mouse, keys and sound ahead of downloads and streams.
+func markAsVoice(_ fd: Int32) {
+    var tos: Int32 = 0xB8
+    setsockopt(fd, IPPROTO_IP, IP_TOS, &tos, socklen_t(MemoryLayout<Int32>.size))
 }
 
 private func setReceiveTimeout(_ fd: Int32, seconds: Int) {
@@ -216,6 +223,8 @@ func openSocket(host: String, port: UInt16) -> Int32? {
     _ = fcntl(fd, F_SETFL, flags)
     var on: Int32 = 1
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))
+    markAsVoice(fd)
     return fd
 }
 

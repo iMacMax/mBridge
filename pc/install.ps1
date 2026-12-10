@@ -80,6 +80,16 @@ try {
 } catch { }
 # and stop Windows switching the Wi-Fi adapter off to save power (needs administrator)
 if ($admin) {
+    # Mark mBridge's packets as "voice" (DSCP 46), so Wi-Fi sends them ahead of downloads and streams.
+    # Outside a company network Windows only applies such marks with "Do not use NLA" set.
+    try {
+        $qos = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\QoS"
+        New-Item -Path $qos -Force | Out-Null
+        Set-ItemProperty $qos -Name "Do not use NLA" -Value "1" -Type String
+        Remove-NetQosPolicy -Name "mBridge" -Confirm:$false -ErrorAction SilentlyContinue
+        New-NetQosPolicy -Name "mBridge" -AppPathNameMatchCondition "mBridge.exe" -DSCPAction 46 -NetworkProfile All | Out-Null
+    } catch { Write-Host "Couldn't set Wi-Fi priority: $_" }
+
     try {
         Get-NetAdapter -Physical | Where-Object { $_.Status -eq "Up" -and ($_.NdisPhysicalMedium -eq 9 -or $_.InterfaceDescription -match "Wi-?Fi|Wireless|802\.11") } |
             ForEach-Object { Disable-NetAdapterPowerManagement -Name $_.Name -NoRestart -ErrorAction SilentlyContinue }
