@@ -18,7 +18,9 @@ Any mix works: **Mac to PC, PC to Mac, Mac to Mac, PC to PC.** Every computer ru
 irm https://raw.githubusercontent.com/iMacMax/mBridge/main/pc/install.ps1 | iex
 ```
 
-It compiles mBridge with the C# compiler that ships with Windows, starts it, and sets it to start at login. A monitor icon appears in the system tray. Run it as administrator once to add the firewall rule automatically, or allow it on Private networks when Windows asks.
+It compiles mBridge with the C# compiler that ships with Windows, starts it, and sets it to start at login. A monitor icon appears in the system tray.
+
+Run it as administrator so mBridge can also click "allow this app to make changes" prompts: it adds the firewall rule, signs mBridge with a certificate made on that PC, installs it in Program Files with UI access, and shows those prompts on the normal screen instead of the dimmed one. Without administrator, allow mBridge on Private networks when Windows asks, and answer those prompts with the PC's own mouse.
 
 Without GitHub: copy the `pc` folder to the PC and run `install.ps1` from it.
 
@@ -54,7 +56,7 @@ A Mac connected to a PC (either way round) plays the PC's sound. Turn it off wit
 ## Notes
 
 - Same keyboard layout on both is assumed (keys are sent as physical keys).
-- Windows blocks input from normal programs to elevated windows, the lock screen and Ctrl+Alt+Del.
+- Windows blocks input to the lock screen and Ctrl+Alt+Del, and to elevated windows unless installed as administrator.
 - Rebuilding `mBridge.app` can make macOS forget its permissions. Remove and re-add it if switching stops working.
 - A PC controlling something has no Arrange window; it uses the Position menu.
 - Your position is saved automatically, per computer.
