@@ -182,6 +182,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item(bridge.mode == .pc ? "Back to This Mac   ⌃⌥⌘⎋" : "Switch to \(other)", #selector(toggle)))
         }
 
+        let sound = item("Play PC Sound on This Mac", #selector(toggleSound))
+        sound.state = bridge.playsPCSound ? .on : .off
+        menu.addItem(sound)
+
         menu.addItem(.separator())
         menu.addItem(item("Forget Paired Computer", #selector(forgetPaired)))
         let login = item("Open at Login", #selector(toggleLogin))
@@ -232,6 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func toggle() { bridge.toggleFromMenu() }
+    @objc func toggleSound() { bridge.playsPCSound.toggle() }
 
     @objc func openSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy") {

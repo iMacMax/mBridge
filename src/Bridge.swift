@@ -51,6 +51,15 @@ final class Bridge {
     private let beacon = Beacon()
     private let server = Server()
     let receiver = Receiver()
+    let audio = AudioPlayer()
+    private var linkHost: String?           // the computer we are controlling, by address
+    private var controllerIsPC = false      // the computer controlling us said it is a Windows PC
+
+    /// Plays the connected PC's sound on this Mac. On unless turned off in the menu.
+    var playsPCSound: Bool {
+        get { defaults.object(forKey: "playsPCSound") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "playsPCSound"); updateAudio() }
+    }
     private var link: Link?                 // the computer we are controlling
     private var incoming: Link?             // the computer controlling us
     private var connecting = false
@@ -198,6 +207,7 @@ final class Bridge {
         case .ok(let newLink, let size):
             guard link == nil, incoming == nil else { newLink.finish(); break }   // something else won in the meantime
             link = newLink
+            linkHost = host
             connectedID = id ?? host
             connectedName = peers[id ?? ""]?.name ?? host
             connectedPlatform = peers[id ?? ""]?.platform ?? "win"
@@ -210,6 +220,7 @@ final class Bridge {
                 self.closed(newLink)
             })
         }
+        updateAudio()
         onChange?()
     }
 
@@ -222,6 +233,7 @@ final class Bridge {
         status = "Connection lost"
         if mode == .pc { leavePC(to: returnPoint) }
         lastAttempt = Date()
+        updateAudio()
         onChange?()
     }
 
@@ -232,6 +244,7 @@ final class Bridge {
         connectedName = nil
         connectedID = nil
         old.finish()
+        updateAudio()
     }
 
     private func learnSize(_ size: CGSize, for id: String) {
@@ -250,6 +263,7 @@ final class Bridge {
             disconnect()
         }
         incoming = newLink
+        controllerIsPC = false
         controllerName = name
         status = "Controlled by \(name)"
         pasteboardCount = NSPasteboard.general.changeCount
@@ -257,6 +271,7 @@ final class Bridge {
             guard let self, let newLink else { return }
             self.controllerClosed(newLink)
         })
+        updateAudio()
         onChange?()
     }
 
@@ -267,6 +282,7 @@ final class Bridge {
         controllerName = nil
         receiver.reset()
         status = "Looking for a computer…"
+        updateAudio()
         onChange?()
     }
 
@@ -289,14 +305,15 @@ final class Bridge {
         pcPos = entry
         mode = .pc
         lastSwitch = Date()
-        send("show")
+        // Place the cursor over there before showing it, so it never flashes where it was last time.
         send("p \(Int(entry.x)) \(Int(entry.y))")
+        send("show")
         // Hide first, then park the cursor mid-screen (away from the Dock and hot corners) and freeze it:
         // swallowing mouse events does not stop macOS from moving the cursor, only this does.
         setCursorHidden(true)
         let main = CGDisplayBounds(CGMainDisplayID())
         ignoreMovesUntil = Date().addingTimeInterval(0.1)
-        CGWarpMouseCursorPosition(CGPoint(x: main.midX, y: main.midY))
+        placeCursor(at: CGPoint(x: main.midX, y: main.midY))
         CGAssociateMouseAndMouseCursorPosition(0)
         onChange?()
     }
@@ -309,10 +326,29 @@ final class Bridge {
         send("hide")
         CGAssociateMouseAndMouseCursorPosition(1)
         ignoreMovesUntil = Date().addingTimeInterval(0.1)
-        CGWarpMouseCursorPosition(point)
+        placeCursor(at: point)
         setCursorHidden(false)
         onChange?()
     }
+
+    /// Moves the Mac cursor. CGWarpMouseCursorPosition alone makes macOS ignore the real mouse for about
+    /// a quarter second afterwards (the cursor feels stuck on coming back); an event from a source with
+    /// no suppression moves it without that pause. It is marked so our own event listener skips it.
+    private func placeCursor(at point: CGPoint) {
+        if let event = CGEvent(mouseEventSource: Bridge.moveSource, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
+            event.setIntegerValueField(.eventSourceUserData, value: Bridge.ownEventTag)
+            event.post(tap: .cghidEventTap)
+        } else {
+            CGWarpMouseCursorPosition(point)
+        }
+    }
+
+    static let ownEventTag: Int64 = 0x6D42_7264   // "mBrd"
+    private static let moveSource: CGEventSource? = {
+        let source = CGEventSource(stateID: .combinedSessionState)
+        source?.localEventsSuppressionInterval = 0
+        return source
+    }()
 
     /// A background app can't normally hide the cursor; this connection property allows it.
     func setCursorHidden(_ hide: Bool) {
@@ -337,6 +373,7 @@ final class Bridge {
         CGAssociateMouseAndMouseCursorPosition(1)
         setCursorHidden(false)
         receiver.reset()
+        audio.play(host: nil)
         link?.finish()
         incoming?.finish()
     }
@@ -373,7 +410,20 @@ final class Bridge {
 
     /// Lines from the computer controlling us: clipboard text, or input to replay here.
     private func receivedAsReceiver(_ line: String) {
+        if line == "plat win" { controllerIsPC = true; updateAudio() }
         if line.hasPrefix("c ") { applyClipboard(line) } else { receiver.handle(line) }
+    }
+
+    // MARK: Sound
+
+    /// Plays the sound of whichever PC we are connected to, either way round.
+    private func updateAudio() {
+        var host: String?
+        if playsPCSound {
+            if link != nil, connectedPlatform == "win" { host = linkHost }
+            else if let incoming, controllerIsPC { host = incoming.peerAddress }
+        }
+        audio.play(host: host)
     }
 
     // MARK: Events
@@ -395,7 +445,7 @@ final class Bridge {
 
     /// Called for every key and mouse event. Returns true to swallow it (it went to the PC instead).
     func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
-        guard link != nil else { return false }
+        guard link != nil, event.getIntegerValueField(.eventSourceUserData) != Bridge.ownEventTag else { return false }
         if mode == .mac { return watchEdge(type, event) }
         forward(type, event)
         return true

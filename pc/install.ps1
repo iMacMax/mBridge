@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 $repo = "https://raw.githubusercontent.com/iMacMax/mBridge/main/pc"
 $dir = Join-Path $env:LOCALAPPDATA "mBridge"
 $exe = Join-Path $dir "mBridge.exe"
-$files = "Program.cs", "Controller.cs", "Native.cs"
+$files = "Program.cs", "Controller.cs", "Native.cs", "Audio.cs"
 $sources = $files | ForEach-Object { Join-Path $dir $_ }
 $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 

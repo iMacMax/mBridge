@@ -47,6 +47,10 @@ Between a Mac and a PC the shortcut keys follow what they do: Command on the Mac
 
 Copy text on one computer and paste it on the other, whichever one you are using. Only text copied after connecting is shared. Copies marked secret by password managers are skipped. Images and files are not shared.
 
+## Sound
+
+A Mac connected to a PC (either way round) plays the PC's sound. Turn it off with **Play PC Sound on This Mac** in the Mac's menu. The PC still plays it too, and Windows' volume also sets how loud it is on the Mac, so mute the PC's speakers themselves rather than Windows.
+
 ## Notes
 
 - Same keyboard layout on both is assumed (keys are sent as physical keys).

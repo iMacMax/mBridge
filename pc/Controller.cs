@@ -400,8 +400,9 @@ class Controller
         Remote = true;
         lastSwitch = DateTime.Now;
         ignoreUntil = DateTime.Now.AddMilliseconds(100);
-        Send("show");
+        // place the cursor over there before showing it, so it never flashes where it was last time
         Send("p " + ((int)entry.X).ToString(CultureInfo.InvariantCulture) + " " + ((int)entry.Y).ToString(CultureInfo.InvariantCulture));
+        Send("show");
         CursorHider.Hide();
         Native.SetCursorPos(parked.X, parked.Y);   // held mid-screen while away, so there is room to move in every direction
         app.OnControllerChanged();

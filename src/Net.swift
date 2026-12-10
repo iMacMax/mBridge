@@ -194,6 +194,31 @@ final class Server {
 
 // MARK: - Controlling another computer
 
+/// A plain TCP connection that gives up after 3 seconds. Blocking: call it off the main thread.
+func openSocket(host: String, port: UInt16) -> Int32? {
+    guard var addr = ipv4(host, port) else { return nil }
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { return nil }
+
+    let flags = fcntl(fd, F_GETFL)
+    _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)   // so connect can time out
+    let r = withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    var poller = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+    var error: Int32 = 0
+    var errorLen = socklen_t(MemoryLayout<Int32>.size)
+    guard r == 0 || (errno == EINPROGRESS && poll(&poller, 1, 3000) > 0
+                     && getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &errorLen) == 0 && error == 0) else {
+        Darwin.close(fd)
+        return nil
+    }
+    _ = fcntl(fd, F_SETFL, flags)
+    var on: Int32 = 1
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    return fd
+}
+
 enum OpenResult {
     case failed
     case denied
@@ -209,27 +234,22 @@ final class Link {
 
     init(fd: Int32) { self.fd = fd }
 
+    /// The other computer's IP address.
+    var peerAddress: String? {
+        var addr = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let r = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &len) }
+        }
+        guard r == 0 else { return nil }
+        var ip = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        inet_ntop(AF_INET, &addr.sin_addr, &ip, socklen_t(INET_ADDRSTRLEN))
+        return String(cString: ip)
+    }
+
     /// Connects and says hello. Blocking: call it off the main thread.
     static func open(host: String, port: UInt16, hello: String) -> OpenResult {
-        guard var addr = ipv4(host, port) else { return .failed }
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return .failed }
-
-        let flags = fcntl(fd, F_GETFL)
-        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)   // so connect can time out
-        let r = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
-        }
-        var poller = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-        var error: Int32 = 0
-        var errorLen = socklen_t(MemoryLayout<Int32>.size)
-        guard r == 0 || (errno == EINPROGRESS && poll(&poller, 1, 3000) > 0
-                         && getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &errorLen) == 0 && error == 0) else {
-            Darwin.close(fd)
-            return .failed
-        }
-        _ = fcntl(fd, F_SETFL, flags)
-
+        guard let fd = openSocket(host: host, port: port) else { return .failed }
         configure(fd)
         setReceiveTimeout(fd, seconds: 3)
 

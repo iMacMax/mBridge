@@ -106,6 +106,15 @@ class App : ApplicationContext
     uint clipboardSeq;
 
     public string Key { get { return myKey; } }
+
+    /// True for the computer this PC controls or is controlled by.
+    public bool IsConnectedTo(string ip)
+    {
+        Peer target = controller.Connected ? controller.Target : null;
+        if (target != null && target.Host == ip) return true;
+        TcpClient c = current;
+        try { return c != null && ((IPEndPoint)c.Client.RemoteEndPoint).Address.ToString() == ip; } catch { return false; }
+    }
     public Settings Arrangements { get { return settings; } }
 
     public App()
@@ -139,6 +148,7 @@ class App : ApplicationContext
         auto.Tick += delegate { AutoConnect(); };
         auto.Start();
 
+        new AudioServer(this);
         Thread listen = new Thread(Listen); listen.IsBackground = true; listen.Start();
         Thread beacon = new Thread(Beacon); beacon.IsBackground = true; beacon.Start();
         Thread discover = new Thread(Discover); discover.IsBackground = true; discover.Start();
