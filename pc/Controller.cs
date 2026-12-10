@@ -81,6 +81,7 @@ class Arrangement
 
     /// The virtual cursor went past the other computer's edge that touches this one: where it appears here.
     /// Always leaves, even if the heights don't line up, so you can never get trapped over there.
+    /// It comes back on the edge pixel, so it slides in from off screen even when moved slowly.
     public bool Exit(PointF v, RectangleF me, SizeF other, out Point back)
     {
         RectangleF r = OtherRect(me, other);
@@ -92,19 +93,19 @@ class Arrangement
         {
             case Side.Right:
                 if (v.X >= 0) return false;
-                back = new Point((int)me.Right - 3, Clamp(alongY, me.Top + 3, me.Bottom - 3));
+                back = new Point((int)me.Right - 1, Clamp(alongY, me.Top + 3, me.Bottom - 3));
                 return true;
             case Side.Left:
                 if (v.X <= other.Width - 1) return false;
-                back = new Point((int)me.Left + 3, Clamp(alongY, me.Top + 3, me.Bottom - 3));
+                back = new Point((int)me.Left, Clamp(alongY, me.Top + 3, me.Bottom - 3));
                 return true;
             case Side.Below:
                 if (v.Y >= 0) return false;
-                back = new Point(Clamp(alongX, me.Left + 3, me.Right - 3), (int)me.Bottom - 3);
+                back = new Point(Clamp(alongX, me.Left + 3, me.Right - 3), (int)me.Bottom - 1);
                 return true;
             default:
                 if (v.Y <= other.Height - 1) return false;
-                back = new Point(Clamp(alongX, me.Left + 3, me.Right - 3), (int)me.Top + 3);
+                back = new Point(Clamp(alongX, me.Left + 3, me.Right - 3), (int)me.Top);
                 return true;
         }
     }

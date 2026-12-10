@@ -69,7 +69,8 @@ struct Arrangement: Codable, Equatable {
         }
     }
 
-    /// The virtual PC cursor `v` went past the PC edge that touches the Mac: returns where it appears on the Mac.
+    /// The virtual PC cursor `v` went past the PC edge that touches the Mac: returns where it appears on the Mac,
+    /// right on the edge pixel, so it slides in from off screen even when moved slowly.
     func exit(from v: CGPoint, mac: CGRect, pc: CGSize) -> CGPoint? {
         let r = pcRect(mac: mac, pc: pc)
         let alongY = lined ? mac.minY + v.y / pc.height * mac.height : v.y + r.minY
@@ -77,16 +78,16 @@ struct Arrangement: Codable, Equatable {
         switch side {
         case .right:
             guard v.x < 0 else { return nil }
-            return CGPoint(x: mac.maxX - 3, y: clamp(alongY, mac.minY + 3, mac.maxY - 3))
+            return CGPoint(x: mac.maxX - 1, y: clamp(alongY, mac.minY + 3, mac.maxY - 3))
         case .left:
             guard v.x > pc.width - 1 else { return nil }
-            return CGPoint(x: mac.minX + 3, y: clamp(alongY, mac.minY + 3, mac.maxY - 3))
+            return CGPoint(x: mac.minX, y: clamp(alongY, mac.minY + 3, mac.maxY - 3))
         case .below:
             guard v.y < 0 else { return nil }
-            return CGPoint(x: clamp(alongX, mac.minX + 3, mac.maxX - 3), y: mac.maxY - 3)
+            return CGPoint(x: clamp(alongX, mac.minX + 3, mac.maxX - 3), y: mac.maxY - 1)
         case .above:
             guard v.y > pc.height - 1 else { return nil }
-            return CGPoint(x: clamp(alongX, mac.minX + 3, mac.maxX - 3), y: mac.minY + 3)
+            return CGPoint(x: clamp(alongX, mac.minX + 3, mac.maxX - 3), y: mac.minY)
         }
     }
 
