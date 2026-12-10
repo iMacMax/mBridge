@@ -23,6 +23,7 @@ final class AudioPlayer {
     private var stored = 0
     private var rate = 48000
     private var priming = true                // after running dry, wait for a little sound before playing again
+    private var fade: Float = 1               // eases back in after running dry, so it never clicks
 
     /// Plays the sound of the PC at `host`, or stops with nil. Main thread.
     func play(host newHost: String?) {
@@ -126,6 +127,11 @@ final class AudioPlayer {
         if let unit = newEngine.outputNode.audioUnit, var device = defaultOutputDevice() {
             AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, UInt32(MemoryLayout<AudioDeviceID>.size))
         }
+        // ask the speakers for small chunks (128 frames, about 3 ms) instead of the usual ~11 ms
+        if let unit = newEngine.outputNode.audioUnit {
+            var frames: UInt32 = 128
+            AudioUnitSetProperty(unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames, UInt32(MemoryLayout<UInt32>.size))
+        }
         newEngine.attach(node)
         newEngine.connect(node, to: newEngine.mainMixerNode, format: format)
         do { try newEngine.start(); engine = newEngine } catch { NSLog("mBridge audio: \(error)") }
@@ -160,8 +166,8 @@ final class AudioPlayer {
             ring[(readAt + stored) % capacity] = s
             if stored < capacity { stored += 1 } else { readAt = (readAt + 1) % capacity }
         }
-        // the two clocks drift a little: if the delay grows past 120 ms, skip ahead to stay close to live
-        let most = rate * 2 * 120 / 1000, keep = rate * 2 * 50 / 1000   // in samples (two per frame): 120 ms and 50 ms
+        // the two clocks drift a little: if the delay grows past 60 ms, skip ahead to stay close to live
+        let most = rate * 2 * 60 / 1000, keep = rate * 2 * 25 / 1000   // in samples (two per frame): 60 ms and 25 ms
         if stored > most {
             let skip = (stored - keep) & ~1   // whole frames, so left and right never swap
             readAt = (readAt + skip) % capacity
@@ -175,13 +181,16 @@ final class AudioPlayer {
               let right = list[1].mData?.assumingMemoryBound(to: Float.self) else { return }
         lock.lock()
         defer { lock.unlock() }
-        if priming && stored < rate * 2 * 35 / 1000 { fillSilence(left, right, from: 0, frames); return }   // wait for ~35 ms, room for Wi-Fi hiccups
+        if priming && stored < rate * 2 * 15 / 1000 { fillSilence(left, right, from: 0, frames); return }   // wait for ~15 ms
+        if priming { fade = 0 }
         priming = false
         let capacity = ring.count
+        let step = Float(1) / Float(max(rate / 200, 1))   // 5 ms from silent to full
         var i = 0
         while i < frames && stored >= 2 {
-            left[i] = ring[readAt]
-            right[i] = ring[(readAt + 1) % capacity]
+            fade = min(fade + step, 1)
+            left[i] = ring[readAt] * fade
+            right[i] = ring[(readAt + 1) % capacity] * fade
             readAt = (readAt + 2) % capacity
             stored -= 2
             i += 1

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -115,7 +116,11 @@ class AudioServer
             App.Log("audio: sending " + rate + " Hz, " + channels + " channels, " + bits + " bit" + (isFloat ? " float" : ""));
 
             int sampleBytes = bits / 8, frameBytes = channels * sampleBytes;
-            byte[] raw = new byte[0], output = new byte[0];
+            byte[] raw = new byte[0], output = new byte[0], zeros = new byte[0];
+            // When nothing plays (a paused video), Windows sends nothing at all. Silence is sent instead,
+            // so the Mac never runs dry and clicks when the sound stops and starts again.
+            Stopwatch quiet = Stopwatch.StartNew();   // time since the last real sound was sent
+            long filled = 0;                           // silence sent since then, in frames
             while (current == c)
             {
                 Thread.Sleep(2);   // check often: sound goes out the moment Windows has it
@@ -152,7 +157,17 @@ class AudioServer
                     }
                     capture.ReleaseBuffer(frames);
                     net.Write(output, 0, n * 4);
+                    quiet.Reset(); quiet.Start();
+                    filled = 0;
                     capture.GetNextPacketSize(out packet);
+                }
+                long owed = quiet.ElapsedTicks * rate / Stopwatch.Frequency - rate / 100 - filled;   // keeps 10 ms behind
+                if (owed > 0)
+                {
+                    int bytes = (int)Math.Min(owed, rate) * 4;
+                    if (zeros.Length < bytes) zeros = new byte[bytes];
+                    net.Write(zeros, 0, bytes);
+                    filled += bytes / 4;
                 }
             }
         }
