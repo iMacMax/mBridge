@@ -13,6 +13,8 @@ final class AudioPlayer {
     private var generation = 0                // bumps on every start/stop, so an old reader thread quits
     private var socket: Int32 = -1
     private var engine: AVAudioEngine?
+    private var engineRate = 0
+    private var watchingOutput = false
 
     // samples waiting to be played, left and right interleaved
     private let lock = NSLock()
@@ -117,7 +119,13 @@ final class AudioPlayer {
             self?.pull(into: UnsafeMutableAudioBufferListPointer(list), frames: Int(frames))
             return noErr
         }
+        engineRate = rate
+        watchOutputDevice()
         let newEngine = AVAudioEngine()
+        // play on whatever this Mac's sound output is set to (AirPods, a monitor, …), not always the built-in speakers
+        if let unit = newEngine.outputNode.audioUnit, var device = defaultOutputDevice() {
+            AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, UInt32(MemoryLayout<AudioDeviceID>.size))
+        }
         // ask the speakers for small chunks (128 frames, about 3 ms) instead of the usual ~11 ms
         if let unit = newEngine.outputNode.audioUnit {
             var frames: UInt32 = 128
@@ -126,6 +134,27 @@ final class AudioPlayer {
         newEngine.attach(node)
         newEngine.connect(node, to: newEngine.mainMixerNode, format: format)
         do { try newEngine.start(); engine = newEngine } catch { NSLog("mBridge audio: \(error)") }
+    }
+
+    private func defaultOutputDevice() -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr, device != 0 else { return nil }
+        return device
+    }
+
+    /// Main thread: when the sound output changes in Control Center or Settings, move over to it.
+    private func watchOutputDevice() {
+        guard !watchingOutput else { return }
+        watchingOutput = true
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main) { [weak self] _, _ in
+            guard let self, self.engine != nil else { return }
+            self.startEngine(rate: self.engineRate)
+        }
     }
 
     private func push(_ samples: [Float]) {
