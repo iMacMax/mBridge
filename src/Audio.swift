@@ -24,6 +24,9 @@ final class AudioPlayer {
     private var rate = 48000
     private var priming = true                // after running dry, wait for a little sound before playing again
     private var fade: Float = 1               // eases back in after running dry, so it never clicks
+    // How much sound to keep in hand, set by the network: running dry adds 10 ms, ten smooth seconds take 5 ms off.
+    private var targetMs = 15
+    private var smoothFrames = 0
 
     /// Plays the sound of the PC at `host`, or stops with nil. Main thread.
     func play(host newHost: String?) {
@@ -166,8 +169,8 @@ final class AudioPlayer {
             ring[(readAt + stored) % capacity] = s
             if stored < capacity { stored += 1 } else { readAt = (readAt + 1) % capacity }
         }
-        // the two clocks drift a little: if the delay grows past 60 ms, skip ahead to stay close to live
-        let most = rate * 2 * 60 / 1000, keep = rate * 2 * 25 / 1000   // in samples (two per frame): 60 ms and 25 ms
+        // the two clocks drift a little: if the delay grows well past the target, skip ahead to stay close to live
+        let most = rate * 2 * (targetMs * 2 + 20) / 1000, keep = rate * 2 * targetMs / 1000   // in samples (two per frame)
         if stored > most {
             let skip = (stored - keep) & ~1   // whole frames, so left and right never swap
             readAt = (readAt + skip) % capacity
@@ -181,7 +184,7 @@ final class AudioPlayer {
               let right = list[1].mData?.assumingMemoryBound(to: Float.self) else { return }
         lock.lock()
         defer { lock.unlock() }
-        if priming && stored < rate * 2 * 15 / 1000 { fillSilence(left, right, from: 0, frames); return }   // wait for ~15 ms
+        if priming && stored < rate * 2 * targetMs / 1000 { fillSilence(left, right, from: 0, frames); return }
         if priming { fade = 0 }
         priming = false
         let capacity = ring.count
@@ -198,6 +201,14 @@ final class AudioPlayer {
         if i < frames {
             priming = true
             fillSilence(left, right, from: i, frames)
+            targetMs = min(targetMs + 10, 120)   // the network hiccuped: keep more in hand
+            smoothFrames = 0
+        } else {
+            smoothFrames += frames
+            if smoothFrames > rate * 10 {          // ten smooth seconds: try a little less delay
+                targetMs = max(targetMs - 5, 10)
+                smoothFrames = 0
+            }
         }
     }
 
