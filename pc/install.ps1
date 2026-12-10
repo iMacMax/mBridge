@@ -71,6 +71,21 @@ if ($admin) {
     Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" -Name PromptOnSecureDesktop -Value 0 -Type DWord
 }
 
+# Wi-Fi at full speed: power saving naps the radio between packets, which makes sound and the mouse arrive late.
+# Wireless Adapter Settings > Power Saving Mode = Maximum Performance, plugged in and on battery.
+try {
+    powercfg /setacvalueindex SCHEME_CURRENT 19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a 0 | Out-Null
+    powercfg /setdcvalueindex SCHEME_CURRENT 19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a 0 | Out-Null
+    powercfg /setactive SCHEME_CURRENT | Out-Null
+} catch { }
+# and stop Windows switching the Wi-Fi adapter off to save power (needs administrator)
+if ($admin) {
+    try {
+        Get-NetAdapter -Physical | Where-Object { $_.Status -eq "Up" -and ($_.NdisPhysicalMedium -eq 9 -or $_.InterfaceDescription -match "Wi-?Fi|Wireless|802\.11") } |
+            ForEach-Object { Disable-NetAdapterPowerManagement -Name $_.Name -NoRestart -ErrorAction SilentlyContinue }
+    } catch { }
+}
+
 # lets the Mac reach this PC; skipped quietly when not running as administrator
 try {
     Remove-NetFirewallRule -DisplayName "mBridge" -ErrorAction SilentlyContinue
