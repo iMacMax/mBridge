@@ -140,10 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        let status = NSMenuItem(title: bridge.status, action: nil, keyEquivalent: "")
-        status.isEnabled = false
-        menu.addItem(status)
-        menu.addItem(.separator())
+        // Sections with small gray headings, like Control Center: the status heads the list of computers.
+        menu.addItem(NSMenuItem.sectionHeader(title: bridge.status))
 
         // Computers: click one to control it, click it again to let go.
         for peer in bridge.peers.values.sorted(by: { $0.name < $1.name }) {
@@ -158,15 +156,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(none)
         }
         menu.addItem(item("Enter Address…", #selector(enterAddress)))
-
         if let controller = bridge.controllerName {
-            menu.addItem(.separator())
             menu.addItem(item("Stop Being Controlled by \(controller)", #selector(releaseController)))
         }
 
-        // Position
+        // The connected computer
         if bridge.isConnected {
+            let other = bridge.connectedName ?? "Computer"
             menu.addItem(.separator())
+            menu.addItem(NSMenuItem.sectionHeader(title: other))
             let positionMenu = NSMenu(title: "Position")
             for side in Side.allCases {
                 let entry = item(side.title, #selector(setSide(_:)))
@@ -176,25 +174,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             positionMenu.addItem(.separator())
             positionMenu.addItem(item("Arrange…", #selector(openArrange)))
-            menu.addItem(row("Position", "\(bridge.connectedName ?? "It") is \(bridge.arrangement.side.title.lowercased())", positionMenu))
-
-            let other = bridge.connectedName ?? "Computer"
+            menu.addItem(row("Position", bridge.arrangement.side.title, positionMenu))
             menu.addItem(item(bridge.mode == .pc ? "Back to This Mac   ⌃⌥⌘⎋" : "Switch to \(other)", #selector(toggle)))
         }
 
-        let sound = item("Play PC Sound on This Mac", #selector(toggleSound))
+        // Sound
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem.sectionHeader(title: "PC Sound"))
+        let sound = item("Play on This Mac", #selector(toggleSound))
         sound.state = bridge.playsPCSound ? .on : .off
         menu.addItem(sound)
-        let both = item("Also Play Sound on the PC", #selector(toggleSoundOnPC))
-        both.state = bridge.playsOnPCToo ? .on : .off
-        both.indentationLevel = 1
-        let drift = item("Smooth Clock Drift", #selector(toggleSmoothDrift))
-        drift.state = bridge.smoothClockDrift ? .on : .off
-        drift.indentationLevel = 1
-        let twice = item("Send Sound Twice", #selector(toggleSendTwice))
-        twice.state = bridge.sendSoundTwice ? .on : .off
-        twice.indentationLevel = 1
-        if bridge.playsPCSound { menu.addItem(both); menu.addItem(twice); menu.addItem(drift) }
+        if bridge.playsPCSound {
+            let both = item("Also Play on the PC", #selector(toggleSoundOnPC))
+            both.state = bridge.playsOnPCToo ? .on : .off
+            menu.addItem(both)
+            let twice = item("Send Twice", #selector(toggleSendTwice))
+            twice.state = bridge.sendSoundTwice ? .on : .off
+            twice.toolTip = "Every packet also carries the one before, so a lost packet costs nothing. No added delay."
+            menu.addItem(twice)
+            let drift = item("Smooth Clock Drift", #selector(toggleSmoothDrift))
+            drift.state = bridge.smoothClockDrift ? .on : .off
+            drift.toolTip = "Follows the PC's clock by playing a hair faster or slower instead of skipping."
+            menu.addItem(drift)
+        }
 
         menu.addItem(.separator())
         menu.addItem(item("Forget Paired Computer", #selector(forgetPaired)))

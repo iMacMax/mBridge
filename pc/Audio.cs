@@ -7,7 +7,9 @@ using System.Text;
 using System.Threading;
 
 // Sends what this PC's speakers play to a Mac it is connected to, so the sound comes out there.
-// Uses Windows' own loopback recording (WASAPI). On port 24803: one line "pcm <rate> 2", then 16-bit stereo samples.
+// Uses Windows' own loopback recording (WASAPI). On port 24803: one line "pcm <rate> 2 <period frames>", then
+// 16-bit stereo samples. A silent stream asks Windows to mix in its smallest pieces (often 3 ms instead of 10),
+// so the sound is handed over sooner; the period tells the Mac how little it can safely keep in hand.
 // The Mac can send "mute 1" to silence this PC's speakers while it listens ("mute 0" undoes it), and
 // "udp <port> 24": from then on the samples go there as small 24-bit UDP packets, which never wait on a lost one
 // (an older Mac sends "udp <port>" and gets 16-bit ones). "smooth 1" adds a backup copy of the piece before
@@ -56,6 +58,7 @@ class AudioServer
     void Stream(TcpClient c)
     {
         IAudioClient client = null;
+        IAudioClient3 quick = null;
         SoundOut sound = null;
         timeBeginPeriod(1);   // waits of 1-2 ms really are 1-2 ms, not Windows' usual 15
         uint taskIndex = 0;
@@ -115,6 +118,31 @@ class AudioServer
             commands.IsBackground = true;
             commands.Start();
 
+            // A silent stream with the smallest period this device allows: while it runs, Windows mixes (and so
+            // hands loopback sound over) in pieces that small. Drivers that can't do it keep their usual 10 ms.
+            int periodFrames = 0;
+            try
+            {
+                Guid quickId = typeof(IAudioClient3).GUID;
+                object qo;
+                device.Activate(ref quickId, 23, IntPtr.Zero, out qo);
+                quick = (IAudioClient3)qo;
+                IntPtr quickFormat;
+                quick.GetMixFormat(out quickFormat);
+                uint normal, fundamental, smallest, largest;
+                quick.GetSharedModeEnginePeriod(quickFormat, out normal, out fundamental, out smallest, out largest);
+                quick.InitializeSharedAudioStream(0, smallest, quickFormat, IntPtr.Zero);
+                quick.Start();
+                IntPtr currentFormat;
+                uint period;
+                quick.GetCurrentSharedModeEnginePeriod(out currentFormat, out period);
+                Marshal.FreeCoTaskMem(currentFormat);
+                Marshal.FreeCoTaskMem(quickFormat);
+                periodFrames = (int)period;
+                App.Log("audio: engine period " + period + " frames (smallest " + smallest + ", normal " + normal + ")");
+            }
+            catch (Exception e) { App.Log("audio: no small period: " + e.Message); quick = null; }
+
             IntPtr format;
             client.GetMixFormat(out format);
             int tag = Marshal.ReadInt16(format, 0) & 0xFFFF;
@@ -141,7 +169,8 @@ class AudioServer
             client.GetService(ref captureId, out co);
             IAudioCaptureClient capture = (IAudioCaptureClient)co;
 
-            byte[] header = Encoding.ASCII.GetBytes("pcm " + rate + " 2\n");
+            if (periodFrames <= 0) periodFrames = rate / 100;   // the usual 10 ms
+            byte[] header = Encoding.ASCII.GetBytes("pcm " + rate + " 2 " + periodFrames + "\n");
             net.Write(header, 0, header.Length);
             client.Start();
             App.Log("audio: sending " + rate + " Hz, " + channels + " channels, " + bits + " bit" + (isFloat ? " float" : ""));
@@ -208,6 +237,7 @@ class AudioServer
         finally
         {
             if (client != null) { try { client.Stop(); } catch { } }
+            if (quick != null) { try { quick.Stop(); } catch { } }
             if (sound != null) sound.Close();
             timeEndPeriod(1);
             if (proAudio != IntPtr.Zero) { try { AvRevertMmThreadCharacteristics(proAudio); } catch { } }
@@ -326,6 +356,30 @@ interface IAudioClient
     void Reset();
     void SetEventHandle(IntPtr handle);
     void GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+}
+
+// IAudioClient3 repeats IAudioClient's and IAudioClient2's methods first: COM finds them by position.
+[ComImport, Guid("7ED4EE07-8E67-4CD4-8C1A-2B7A5987AD42"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioClient3
+{
+    void Initialize(int shareMode, int streamFlags, long bufferDuration, long periodicity, IntPtr format, IntPtr session);
+    void GetBufferSize(out uint frames);
+    void GetStreamLatency(out long latency);
+    void GetCurrentPadding(out uint frames);
+    void IsFormatSupported(int shareMode, IntPtr format, out IntPtr closest);
+    void GetMixFormat(out IntPtr format);
+    void GetDevicePeriod(out long normal, out long minimum);
+    void Start();
+    void Stop();
+    void Reset();
+    void SetEventHandle(IntPtr handle);
+    void GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+    void IsOffloadCapable(int category, [MarshalAs(UnmanagedType.Bool)] out bool capable);
+    void SetClientProperties(IntPtr properties);
+    void GetBufferSizeLimits(IntPtr format, [MarshalAs(UnmanagedType.Bool)] bool eventDriven, out long minimum, out long maximum);
+    void GetSharedModeEnginePeriod(IntPtr format, out uint normal, out uint fundamental, out uint smallest, out uint largest);
+    void GetCurrentSharedModeEnginePeriod(out IntPtr format, out uint period);
+    void InitializeSharedAudioStream(int streamFlags, uint periodInFrames, IntPtr format, IntPtr session);
 }
 
 [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

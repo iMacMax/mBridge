@@ -65,9 +65,10 @@ final class AudioPlayer {
     private var priming = true                // after running dry, wait for a little sound before playing again
     private var fade: Float = 1               // eases back in after running dry, so it never clicks
     private var level = 0.0                   // how much sound is in hand, averaged, in frames
-    // How much sound to keep in hand, set by the network: running dry adds 10 ms, a smooth minute takes 2 ms off.
-    // Never under 15 ms: Windows hands over sound in 10 ms pieces, so less always runs dry between them.
+    // How much sound to keep in hand, set by the network: running dry adds 5 ms, a smooth minute takes 2 ms off.
+    // Never under one and a half of the PC's mixing pieces (3 or 10 ms), or it runs dry between them.
     private var targetMs = 15
+    private var floorMs = 15                  // the PC's mixing period and a half: less always runs dry
     private var smoothFrames = 0
 
     /// Plays the sound of the PC at `host`, or stops with nil. Main thread.
@@ -129,7 +130,15 @@ final class AudioPlayer {
         let f = String(decoding: line, as: UTF8.self).split(separator: " ")
         guard f.count >= 2, f[0] == "pcm", let newRate = Int(f[1]), newRate > 0 else { return }
 
-        DispatchQueue.main.sync { if generation == mine { startEngine(rate: newRate) } }
+        // the PC mixes in pieces of this many frames (10 ms from older PCs, which don't say)
+        let period = f.count >= 4 ? Int(f[3]) ?? newRate / 100 : newRate / 100
+        let floor = max(4, period * 1000 * 3 / 2 / newRate + 1)
+        DispatchQueue.main.sync {
+            guard generation == mine else { return }
+            floorMs = floor
+            targetMs = floor
+            startEngine(rate: newRate)
+        }
         udpArrived.store(false, ordering: .relaxed)
         startUDP(tcp: fd)
         defer { lock.lock(); udpSocket = -1; lock.unlock() }
@@ -323,12 +332,12 @@ final class AudioPlayer {
         if i < frames {
             priming = true
             fillSilence(left, right, from: i, frames)
-            targetMs = min(targetMs + 10, 120)   // the network hiccuped: keep more in hand
+            targetMs = min(targetMs + 5, 120)    // the network hiccuped: keep more in hand
             smoothFrames = 0
         } else {
             smoothFrames += frames
             if smoothFrames > rate * 60 {          // a smooth minute: try a little less delay
-                targetMs = max(targetMs - 2, 15)
+                targetMs = max(targetMs - 2, floorMs)
                 smoothFrames = 0
             }
         }
