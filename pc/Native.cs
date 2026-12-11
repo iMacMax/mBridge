@@ -22,6 +22,7 @@ static class Native
     [DllImport("user32.dll")] public static extern IntPtr CreateCursor(IntPtr inst, int xHot, int yHot, int w, int h, byte[] andMask, byte[] xorMask);
     [DllImport("user32.dll")] public static extern bool SetSystemCursor(IntPtr cursor, uint id);
     [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint param, IntPtr pv, uint winIni);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint action, uint param, ref MOUSEKEYS pv, uint winIni);
     [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr module, uint thread);
     [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
@@ -38,6 +39,42 @@ struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData, flags, time; pub
 
 [StructLayout(LayoutKind.Sequential)]
 struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr extra; }
+
+[StructLayout(LayoutKind.Sequential)]
+struct MOUSEKEYS { public uint cbSize, flags, maxSpeed, timeToMaxSpeed, ctrlSpeed, reserved1, reserved2; }
+
+/// Windows hides the cursor when no mouse is plugged in, even while another computer moves it.
+/// Turning Mouse Keys on (an accessibility setting) makes Windows draw it anyway; it goes back as it was afterwards.
+static class NoMouseCursor
+{
+    static readonly object gate = new object();
+    static bool forced;
+    static MOUSEKEYS saved;
+
+    public static void Force()
+    {
+        lock (gate)
+        {
+            if (forced || Native.GetSystemMetrics(19) != 0) return;   // SM_MOUSEPRESENT: a real mouse shows it already
+            saved.cbSize = (uint)Marshal.SizeOf(typeof(MOUSEKEYS));
+            if (!Native.SystemParametersInfo(0x36, saved.cbSize, ref saved, 0)) return;   // SPI_GETMOUSEKEYS
+            MOUSEKEYS on = saved;
+            on.flags |= 0x1;   // MKF_MOUSEKEYSON
+            if (Native.SystemParametersInfo(0x37, on.cbSize, ref on, 2)) forced = true;   // SPI_SETMOUSEKEYS, tell other apps
+        }
+    }
+
+    public static void Restore()
+    {
+        lock (gate)
+        {
+            if (!forced) return;
+            forced = false;
+            MOUSEKEYS back = saved;
+            Native.SystemParametersInfo(0x37, back.cbSize, ref back, 2);
+        }
+    }
+}
 
 [StructLayout(LayoutKind.Sequential)]
 struct RAWINPUTDEVICE { public ushort usagePage, usage; public uint flags; public IntPtr target; }

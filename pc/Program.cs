@@ -141,7 +141,7 @@ class App : ApplicationContext
         userMouse.Interval = 100;
         userMouse.Tick += delegate { if (!controller.Remote && CursorHider.IsHidden && CursorHider.MovedByUser()) CursorHider.Show(); };
         userMouse.Start();
-        AppDomain.CurrentDomain.ProcessExit += delegate { CursorHider.Show(); };
+        AppDomain.CurrentDomain.ProcessExit += delegate { CursorHider.Show(); NoMouseCursor.Restore(); };
 
         System.Windows.Forms.Timer auto = new System.Windows.Forms.Timer();
         auto.Interval = 2000;
@@ -252,7 +252,7 @@ class App : ApplicationContext
         menu.Items.Add(login);
         menu.Items.Add(new ToolStripSeparator());
         ToolStripMenuItem quit = new ToolStripMenuItem("Quit mBridge");
-        quit.Click += delegate { controller.Disconnect(); input.ReleaseAll(); CursorHider.Show(); tray.Visible = false; Application.Exit(); };
+        quit.Click += delegate { controller.Disconnect(); input.ReleaseAll(); CursorHider.Show(); NoMouseCursor.Restore(); tray.Visible = false; Application.Exit(); };
         menu.Items.Add(quit);
     }
 
@@ -595,6 +595,7 @@ class App : ApplicationContext
             if (previous != null) { try { previous.Close(); } catch { } }
 
             Send(stream, "ok " + Input.Width + " " + Input.Height + " win");
+            NoMouseCursor.Force();   // so the cursor shows even with no mouse plugged into this PC
             SetStatus("Controlled by " + hello[2]);
             heartbeat = new System.Threading.Timer(delegate { try { Send(stream, "."); } catch { } }, null, 1000, 1000);
 
@@ -615,6 +616,7 @@ class App : ApplicationContext
             input.ReleaseAll();
             if (current == client)
             {
+                NoMouseCursor.Restore();
                 CursorHider.Show();
                 current = null;
                 currentStream = null;
