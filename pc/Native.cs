@@ -55,12 +55,15 @@ static class NoMouseCursor
     {
         lock (gate)
         {
-            if (forced || Native.GetSystemMetrics(19) != 0) return;   // SM_MOUSEPRESENT: a real mouse shows it already
+            // Always, not only when Windows says no mouse is present: it often counts touchpads and virtual devices.
+            if (forced) return;
             saved.cbSize = (uint)Marshal.SizeOf(typeof(MOUSEKEYS));
-            if (!Native.SystemParametersInfo(0x36, saved.cbSize, ref saved, 0)) return;   // SPI_GETMOUSEKEYS
+            if (!Native.SystemParametersInfo(0x36, saved.cbSize, ref saved, 0)) { App.Log("mouse keys: can't read"); return; }   // SPI_GETMOUSEKEYS
+            if ((saved.flags & 0x1) != 0) return;   // already on
             MOUSEKEYS on = saved;
             on.flags |= 0x1;   // MKF_MOUSEKEYSON
             if (Native.SystemParametersInfo(0x37, on.cbSize, ref on, 2)) forced = true;   // SPI_SETMOUSEKEYS, tell other apps
+            else App.Log("mouse keys: can't turn on");
         }
     }
 
